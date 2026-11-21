@@ -11,12 +11,8 @@
       url = "github:nix-darwin/nix-darwin";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    bookmarks-yazi = {
-      url = "github:dedukun/bookmarks.yazi";
-      flake = false;
-    };
     sofka = {
-      url = "github:nklmilojevic/sofka/v0.35.1";
+      url = "github:nklmilojevic/sofka/v0.37.0";
       inputs.nixpkgs.follows = "nixpkgs";
       inputs.home-manager.follows = "home-manager";
     };
@@ -27,7 +23,6 @@
       nixpkgs,
       home-manager,
       nix-darwin,
-      bookmarks-yazi,
       sofka,
       ...
     }:
@@ -41,10 +36,7 @@
         isServer = false;
         isWork = false;
         gpgSign = false;
-        inherit
-          bookmarks-yazi
-          sofka
-          ;
+        inherit sofka;
       };
 
       # Standalone Home Manager hosts: unfree allowed, common.nix first, then

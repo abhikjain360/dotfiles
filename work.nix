@@ -11,16 +11,12 @@
     packages = with pkgs; [
       azure-cli
       cargo-nextest
-      (diesel-cli.override {
-        sqliteSupport = false;
-        mysqlSupport = false;
-      })
+      diesel-cli
       glab
       just
       sofka.packages.${pkgs.stdenv.hostPlatform.system}.sofka
       kubectl
       kubeseal
-      (pkgs.callPackage ./pkgs/linear-cli.nix { })
       mirrord
       postgresql
       spicedb-zed
@@ -35,10 +31,6 @@
         # The work's flake.nix + direnv uses it's own outdated claude package
         claude = "${config.home.homeDirectory}/.local/bin/claude";
       };
-
-      envExtra = ''
-        [[ -r ~/.config/linear/api-key.zsh ]] && source ~/.config/linear/api-key.zsh
-      '';
     };
 
     # Only the deltas from common.nix — the shared settings

@@ -1,28 +1,12 @@
 {
   "nodes": {
-    "bookmarks-yazi": {
-      "flake": false,
-      "locked": {
-        "lastModified": 1752096289,
-        "narHash": "sha256-GQFBRB2aQqmmuKZ0BpcCAC4r0JFKqIANZNhUC98SlwY=",
-        "owner": "dedukun",
-        "repo": "bookmarks.yazi",
-        "rev": "9ef1254d8afe88aba21cd56a186f4485dd532ab8",
-        "type": "github"
-      },
-      "original": {
-        "owner": "dedukun",
-        "repo": "bookmarks.yazi",
-        "type": "github"
-      }
-    },
     "crane": {
       "locked": {
-        "lastModified": 1792350552,
-        "narHash": "sha256-292lvpvxTGKryKxh3/3tcIVi85CwYGdl4oOi113Sob8=",
+        "lastModified": 1793836618,
+        "narHash": "sha256-TREenflwEjxOSq292FYwbc3kEm7TDRtXCZRNWEdjBmg=",
         "owner": "ipetkov",
         "repo": "crane",
-        "rev": "e675a36b7377bebe41d548388a2501cbb16d380d",
+        "rev": "79fd63528501446749c09f08cad486a58c7d173e",
         "type": "github"
       },
       "original": {
@@ -89,7 +73,6 @@
     },
     "root": {
       "inputs": {
-        "bookmarks-yazi": "bookmarks-yazi",
         "home-manager": "home-manager",
         "nix-darwin": "nix-darwin",
         "nixpkgs": "nixpkgs",
@@ -107,16 +90,16 @@
         ]
       },
       "locked": {
-        "lastModified": 1794340833,
-        "narHash": "sha256-o9F54joKQ3ypZDs1Lw/AgGN42+fFJOJ+BE4Pou3KkXY=",
+        "lastModified": 1794835042,
+        "narHash": "sha256-5n9/eZsZa7EIwm8bZvG3cAmXusgLmvPQREEcWSqrIts=",
         "owner": "nklmilojevic",
         "repo": "sofka",
-        "rev": "08aca9de0cf0e491f5b6b863a5a6cb9f6f22d8f5",
+        "rev": "4c108f835f7e3512bb99483e10a2e08ae7683f86",
         "type": "github"
       },
       "original": {
         "owner": "nklmilojevic",
-        "ref": "v0.35.1",
+        "ref": "v0.37.0",
         "repo": "sofka",
         "type": "github"
       }

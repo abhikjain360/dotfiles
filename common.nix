@@ -6,7 +6,6 @@
   # Headless boxes (server, workserver, runpod): skip interactive-host extras
   # like podman.
   isServer,
-  bookmarks-yazi,
   # GPG commit/tag signing; true only where the key is reachable (Mac: native
   # key; laptop: agent forwarded over SSH from the Mac).
   gpgSign,
@@ -306,7 +305,7 @@ in
       enableZshIntegration = true;
 
       plugins = {
-        bookmarks = bookmarks-yazi;
+        bookmarks = pkgs.yaziPlugins.bookmarks;
       };
 
       keymap = {
