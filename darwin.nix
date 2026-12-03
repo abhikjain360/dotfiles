@@ -91,7 +91,7 @@ in
     reattach = true;
   };
 
-  services.openssh.enable = true; # Remote Login; launchctl print-disabled system shows com.openssh.sshd enabled
+  services.openssh.enable = false; # Disabled: inbound SSH to this Mac is unused (macOS default allows password auth)
 
   networking = {
     knownNetworkServices = [ "Wi-Fi" ];
@@ -127,6 +127,8 @@ in
     command = "/Users/abhik/.ssh/load-keys.sh";
     serviceConfig = {
       RunAtLoad = true;
+      # Keep the isolated work ssh-agent and gpg-agent alive after the script exits.
+      AbandonProcessGroup = true;
       StandardOutPath = "/tmp/ssh-load-keys.log";
       StandardErrorPath = "/tmp/ssh-load-keys.log";
     };

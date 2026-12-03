@@ -119,6 +119,7 @@ in
         neovim
         nixfmt
         nodejs_24
+        openssh
         pkgconf
         ripgrep
         rustup
