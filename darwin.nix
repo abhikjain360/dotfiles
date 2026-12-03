@@ -155,7 +155,7 @@ in
     command = "/Users/abhik/.ssh/load-keys.sh";
     serviceConfig = {
       RunAtLoad = true;
-      # Keep the isolated work ssh-agent and gpg-agent alive after the script exits.
+      # Keep the isolated personal and work ssh-agents alive after the script exits.
       AbandonProcessGroup = true;
       StandardOutPath = "/tmp/ssh-load-keys.log";
       StandardErrorPath = "/tmp/ssh-load-keys.log";

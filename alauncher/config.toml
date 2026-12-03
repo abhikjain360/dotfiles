@@ -124,19 +124,19 @@ else
 fi
 '''
 
-# The old gpg pass store, kept as a backup while Clipper's passwords prove themselves.
+# Post-quantum age-backed passage store, kept as a backup while Clipper's passwords prove themselves.
 [[launcher.commands]]
-title = "pass (gpg backup)"
-aliases = ["gpass"]
+title = "pass (passage PQ backup)"
+aliases = ["gpass", "passage"]
 choices = true
 mode = "type"
 run = '''
 if [ $# -eq 0 ]; then
-  (cd "${PASSWORD_STORE_DIR:-$HOME/.password-store}" &&
-    find . -name '*.gpg' | sed 's|^\./||; s|\.gpg$||' | sort) |
+  (cd "${PASSAGE_DIR:-$HOME/.passage/store}" &&
+    find . -path './.git' -prune -o -name '*.age' -print | sed 's|^\./||; s|\.age$||' | sort) |
     jq -R . | jq -cs '{id: "entry", placeholder: "Pick an entry", items: .}'
 else
-  pw=$(pass show "$2") || exit 1
+  pw=$(passage show "$2") || exit 1
   printf '%s\n' "$pw" | head -n1 | jq -R '{final: .}'
 fi
 '''
