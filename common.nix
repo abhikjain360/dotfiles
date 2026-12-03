@@ -197,13 +197,21 @@ in
         diff.colorMoved = "default";
         pack.windowsMemory = "256m";
         http.postBuffer = 524288000;
-        gpg.ssh.allowedSignersFile = allowedSignersFile;
+        gpg = {
+          ssh = {
+            allowedSignersFile = allowedSignersFile;
+          }
+          // lib.optionalAttrs gpgSign {
+            program = "${pkgs.openssh}/bin/ssh-keygen";
+          };
+        }
+        // lib.optionalAttrs gpgSign {
+          format = "ssh";
+        };
       }
       // lib.optionalAttrs gpgSign {
         commit.gpgsign = true;
         tag.gpgSign = true;
-        gpg.format = "ssh";
-        gpg.ssh.program = "${pkgs.openssh}/bin/ssh-keygen";
       };
     };
 

@@ -100,16 +100,27 @@ in
   # noatime on root (merges with the generated fileSystems."/").
   fileSystems."/".options = [ "noatime" ];
 
-  # SSH-only access, keys not passwords.
+  # SSH-only access, keys not passwords, post-quantum hybrid only.
   services.openssh = {
     enable = true;
+    hostKeys = [
+      {
+        path = "/etc/ssh/ssh_host_mldsa44_ed25519_key";
+        type = "mldsa44-ed25519";
+      }
+    ];
     settings = {
       PasswordAuthentication = false;
       KbdInteractiveAuthentication = false; # truly key-only (block the PAM password path)
-      # Allow an incoming RemoteForward to replace a stale gpg-agent socket at
-      # /run/user/<uid>/gnupg/S.gpg-agent instead of failing to bind. Required
-      # for forwarding the Mac's gpg-agent here (commit signing without copying
-      # private keys to this box).
+      KexAlgorithms = [
+        "mlkem768x25519-sha256"
+        "sntrup761x25519-sha512"
+        "sntrup761x25519-sha512@openssh.com"
+      ];
+      PubkeyAcceptedAlgorithms = [
+        "ssh-mldsa44-ed25519"
+        "ssh-mldsa44-ed25519-cert"
+      ];
       StreamLocalBindUnlink = true;
     };
   };
