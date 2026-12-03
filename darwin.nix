@@ -123,6 +123,8 @@ in
 
   networking = {
     knownNetworkServices = [ "Wi-Fi" ];
+    # Bootstrap/fallback only; encrypted PQ DoH (TLS 1.3 X25519MLKEM768) is
+    # configured via the native macOS profile in ./darwin/cloudflare-doh.mobileconfig.
     dns = [ "1.1.1.1" ];
 
     # Live state from `socketfilterfw --getglobalstate --getblockall

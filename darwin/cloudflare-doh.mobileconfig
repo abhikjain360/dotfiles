@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>PayloadContent</key>
+	<array>
+		<dict>
+			<key>DNSSettings</key>
+			<dict>
+				<key>DNSProtocol</key>
+				<string>HTTPS</string>
+				<key>ServerAddresses</key>
+				<array>
+					<string>1.1.1.1</string>
+					<string>1.0.0.1</string>
+					<string>2606:4700:4700::1111</string>
+					<string>2606:4700:4700::1001</string>
+				</array>
+				<key>ServerURL</key>
+				<string>https://cloudflare-dns.com/dns-query</string>
+			</dict>
+			<key>PayloadDescription</key>
+			<string>Routes macOS system DNS over Cloudflare HTTPS (TLS 1.3 X25519MLKEM768)</string>
+			<key>PayloadDisplayName</key>
+			<string>Cloudflare DoH (PQ TLS)</string>
+			<key>PayloadIdentifier</key>
+			<string>xyz.abhikjain.dns.cloudflare-doh</string>
+			<key>PayloadType</key>
+			<string>com.apple.dnsSettings.managed</string>
+			<key>PayloadUUID</key>
+			<string>E6C8B412-9F31-4D7E-A915-7B2E40C8F311</string>
+			<key>PayloadVersion</key>
+			<integer>1</integer>
+			<key>ProhibitDisablement</key>
+			<false/>
+		</dict>
+	</array>
+	<key>PayloadDescription</key>
+	<string>Enables native macOS Encrypted DNS over HTTPS via Cloudflare (cloudflare-dns.com)</string>
+	<key>PayloadDisplayName</key>
+	<string>Cloudflare Encrypted DNS (DoH)</string>
+	<key>PayloadIdentifier</key>
+	<string>xyz.abhikjain.profile.cloudflare-doh</string>
+	<key>PayloadOrganization</key>
+	<string>Abhik Jain</string>
+	<key>PayloadRemovalDisallowed</key>
+	<false/>
+	<key>PayloadType</key>
+	<string>Configuration</string>
+	<key>PayloadUUID</key>
+	<string>8C41F92A-3D64-48E7-B0F2-54A1D8E9C204</string>
+	<key>PayloadVersion</key>
+	<integer>1</integer>
+</dict>
+</plist>
