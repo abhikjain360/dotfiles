@@ -20,6 +20,23 @@ let
   isDarwin = pkgs.stdenv.hostPlatform.isDarwin;
   isLinux = pkgs.stdenv.hostPlatform.isLinux;
 
+  # Dedicated post-quantum hybrid SSH signing key (ML-DSA-44 + Ed25519) used for
+  # Git & Jujutsu commit/tag signing (never added to any authorized_keys).
+  # Mac signs directly from the key file; Linux boxes (netcup/laptop) sign via
+  # the forwarded personal SSH agent so the private key never leaves the Mac.
+  sshSigningPubKey = "ssh-mldsa44-ed25519 AAAAE3NzaC1tbGRzYTQ0LWVkMjU1MTkAAAVA3nZpd4Na70ZUdaVxp7ntfWvXw/R0dCEfAK9kz2e1YRYThJ0+9uzafOqZ531nPJSMPQHmz0yUUOcFaWxzGx1mYX/oF68nY7H0ZBKqipPcxdmmztNbbOJ6pNbDwBaWfBbDTMtBHF6u3064WNQGqbgXX8jhvH0TnZAIN6cHzZ6cQ1L+/VJL6L4eexqvfPxlcs2J8xj0TFfP1B0xYJ5JYgW4kIn8cArAN1hNYSM3E5TtbbORoBlLtKgkuxr6/eh39urB7h8MvjHBNTRQ5akrn6+CQt5vjFBroa/EtDZnyEvZ+NIzDmgntLiB+OR0hbmugYiVMn0wtdVetTvJTNAoPS/Si3iO+eNZy7WtZCt7XtxGfyJK53FczrXlxqwt0hcHiysXyjHZrdqOblO1Y6CliO7abEeQfGtMg6g+Pj0kHPVcix8IGvWlQzbFZnI3mW7yOellPmPR55OaSvJDW3omD7yY/2o3WHaH+/XTOKdWkWoqZMKffe09sUHs/tOSkId8oE0EzWPEojSIdejJwC4GTcNcAveYqmc9RvnurF6pT6U3+9ywlrjq3ed/yACnv6FwpgvmVxbg0q5Yv6fR9hW4X7PhV/rOPTzG24Tr9Ivw1StbSaOABcdOLmaR4HLIYxqp1D5L46gPPcX4326fvM/ty2p0bHz7TCNIp+nJtLEuXSpdORpvLKShcIXUVs9S/qBB4oPvbB7KuHpKF606BTWaLGGGD654Ielj2xECpiA/zrS7KjsgUK+rjOb1OFMPZPyhj7ZnTr8Q9Q6I/HOkgNzz0d7sQ8jHL3qbta+LkyYhJlNrLl4fV/18KG+SzMv1KZYxh6532rP1K/4+vakkXXCGU3s10xIoUUwZQ6uM2Jl8w2kVOFpaVnEgbRwCopgYO1NupWvRfRliCE8jMVZw09fDcSekrsYdkU9ftQIN2j1l4QKuTya9zFElrq9UdO/874oA3Ud2RiyMY3it+oEDqaZtGZ39J87ExhE2H+efGBhfIInGq5hhiOngAM83fOcJDD2Pn2mjlqSuCsSNnJIDKKUJMpFOBKNXMzcYepYUbvpmJa8FWPIe4vLFLqWaK+PR9nLSMqqTHhgbUR1I4arq8+cnixPeoRbF6IN12NMRSC2nR6VEoulX16qYGZE2iEnhbC8jBVttjCyI1jUvf7lzfcUUUsfnlDFNJbWPq69n4qQdTy758h6/uSQJb9h4JovTWf2B67s5Ezz19A8vfDKUTXCww0v39tivL7o3V6eqAE7KH3VksSwb7ki9JKlG+8tT/wGJFrbAYhLxubL1g7B0Mqq8m9+5Lb2gqHJkmcC6uudxXGNqYby/J8dcsk0KNxaWpUfWdnbofUdylFBBsQEwY4s7w5H9e5Pq29QWRf1q0NXNk18HpZufKaDMkgCrzjk07YWq5T+Eb0o7CmibYAv5HtkIGLdR333FvL72yZUeUxjYY159bUlGHio7MJMy3FyS02CyCBv74XQVeg8cfz2ZQJeIhZ38Evi/8v38igMIgFsQKZEYBTztZsRYh4gNnwb6itfLvxRFBL0g0+2+SAHUppm1kAz5VbhnHwHGBeFD6w+ku4Ba1AF9DKWLfqAMe99s/3Q+yrQ95DXMBvmLmv4hBYxQsHWbvy9wL/BCNXlY36q+GH2KTLLPwsOiRdzh2Gqm71RZIgs2z+iFAdNyZBaZwtMeLzguLevLSrdo230xXo0rT7YgCqaQmXQECgM8UwhHafb55yRRNLZBQzU44LCgocYj0cPbGUmorauXhA/ajxAPRhYYK81Qwka4EtaaK+Zxcah320mA abhik@abhikjain.xyz git-signing";
+  sshSigningKey =
+    if isDarwin then
+      "${config.home.homeDirectory}/.ssh/id_mldsa44_ed25519_signing"
+    else
+      "key::${sshSigningPubKey}";
+  jjSigningKey =
+    if isDarwin then
+      "${config.home.homeDirectory}/.ssh/id_mldsa44_ed25519_signing"
+    else
+      sshSigningPubKey;
+  allowedSignersFile = "${config.xdg.configHome}/git/allowed_signers";
+
   # A clang/cc/clang++/c++ that link with mold by default, so *every* C/C++ build
   # on this user's Linux hosts uses mold — not just Rust (which the cargo config
   # below also covers). Each driver execs the real nixpkgs clang wrapper (so all
@@ -172,7 +189,7 @@ in
           email = "abhik@abhikjain.xyz";
         }
         // lib.optionalAttrs gpgSign {
-          signingkey = "81521AB49BF9D100AEAB66DD74BF75B80750FD6B";
+          signingkey = sshSigningKey;
         };
         init.defaultBranch = "main";
         core.compression = 0;
@@ -180,11 +197,13 @@ in
         diff.colorMoved = "default";
         pack.windowsMemory = "256m";
         http.postBuffer = 524288000;
+        gpg.ssh.allowedSignersFile = allowedSignersFile;
       }
       // lib.optionalAttrs gpgSign {
         commit.gpgsign = true;
         tag.gpgSign = true;
-        gpg.program = "${pkgs.gnupg}/bin/gpg";
+        gpg.format = "ssh";
+        gpg.ssh.program = "${pkgs.openssh}/bin/ssh-keygen";
       };
     };
 
@@ -401,8 +420,12 @@ in
       // lib.optionalAttrs gpgSign {
         signing = {
           behavior = "own"; # sign commits I author; "force" = all, "drop" = off
-          backend = "gpg";
-          key = "81521AB49BF9D100AEAB66DD74BF75B80750FD6B";
+          backend = "ssh";
+          key = jjSigningKey;
+          backends.ssh = {
+            program = "${pkgs.openssh}/bin/ssh-keygen";
+            allowed-signers = allowedSignersFile;
+          };
         };
       };
     };
@@ -418,5 +441,6 @@ in
     beets.source = config.lib.file.mkOutOfStoreSymlink "${dotfiles}/beets";
     nvim.source = config.lib.file.mkOutOfStoreSymlink "${dotfiles}/nvim";
     zellij.source = config.lib.file.mkOutOfStoreSymlink "${dotfiles}/zellij";
+    "git/allowed_signers".text = "abhik@abhikjain.xyz ${sshSigningPubKey}\n";
   };
 }

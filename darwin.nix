@@ -49,40 +49,68 @@ in
   nixpkgs.config.allowUnfree = true;
 
   nixpkgs.overlays = [
-    (final: prev: {
-      # Route pass's clipboard copy through a shim that tags the macOS pasteboard
-      # with the nspasteboard.org "concealed" type, so Clipper (and other
-      # clipboard history/sync tools) skip copied passwords. Upstream pass's
-      # Darwin clip() does a plain `pbcopy`, which carries no such marker, so the
-      # password otherwise looks like ordinary text and gets captured/synced.
-      pass =
-        let
-          conceal-copy-js = prev.writeText "conceal-copy.js" ''
-            ObjC.import("AppKit");
-            function run() {
-              var d = $.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile;
-              var s = $.NSString.alloc.initWithDataEncoding(d, $.NSUTF8StringEncoding);
-              if (!s || s.isNil()) s = $("");
-              var pb = $.NSPasteboard.generalPasteboard;
-              var concealed = $("org.nspasteboard.ConcealedType");
-              pb.clearContents;
-              pb.declareTypesOwner($([concealed, $.NSPasteboardTypeString]), $());
-              pb.setStringForType(s, $.NSPasteboardTypeString);
-              pb.setStringForType(s, concealed);
-            }
-          '';
-          # pass's Darwin clip() calls a bare `pbcopy`; shadow it on pass's PATH.
-          conceal-pbcopy = prev.writeShellScriptBin "pbcopy" ''
-            exec /usr/bin/osascript -l JavaScript ${conceal-copy-js}
-          '';
-        in
-        prev.symlinkJoin {
+    (
+      final: prev:
+      let
+        conceal-copy-js = prev.writeText "conceal-copy.js" ''
+          ObjC.import("AppKit");
+          function run() {
+            var d = $.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile;
+            var s = $.NSString.alloc.initWithDataEncoding(d, $.NSUTF8StringEncoding);
+            if (!s || s.isNil()) s = $("");
+            var pb = $.NSPasteboard.generalPasteboard;
+            var concealed = $("org.nspasteboard.ConcealedType");
+            pb.clearContents;
+            pb.declareTypesOwner($([concealed, $.NSPasteboardTypeString]), $());
+            pb.setStringForType(s, $.NSPasteboardTypeString);
+            pb.setStringForType(s, concealed);
+          }
+        '';
+        # pass/passage's Darwin clip() calls a bare `pbcopy`; shadow it on PATH.
+        conceal-pbcopy = prev.writeShellScriptBin "pbcopy" ''
+          exec /usr/bin/osascript -l JavaScript ${conceal-copy-js}
+        '';
+      in
+      {
+        # Route pass's clipboard copy through a shim that tags the macOS pasteboard
+        # with the nspasteboard.org "concealed" type, so Clipper (and other
+        # clipboard history/sync tools) skip copied passwords. Upstream pass's
+        # Darwin clip() does a plain `pbcopy`, which carries no such marker, so the
+        # password otherwise looks like ordinary text and gets captured/synced.
+        pass = prev.symlinkJoin {
           name = "pass-conceal";
           paths = [ prev.pass ];
           nativeBuildInputs = [ prev.makeWrapper ];
           postBuild = "wrapProgram $out/bin/pass --prefix PATH : ${conceal-pbcopy}/bin";
         };
-    })
+
+        # Same conceal shim for passage (age-backed PQ password store), plus a
+        # workaround for a nixpkgs packaging bug where .passage-wrapped sources
+        # lib/passage/platform.sh while nixpkgs installs lib/password-store/platform.sh.
+        passage = prev.symlinkJoin {
+          name = "passage-conceal";
+          paths = [ prev.passage ];
+          nativeBuildInputs = [ prev.makeWrapper ];
+          postBuild = ''
+            # Remove colliding lib/password-store (nixpkgs installed passage's
+            # platform.sh there, which conflicts with pass in buildEnv); the
+            # wrapped script below sources it directly from prev.passage.
+            rm -rf "$out/lib/password-store"
+            rm -f "$out/bin/passage" "$out/bin/.passage-wrapped"
+            cp "${prev.passage}/bin/.passage-wrapped" "$out/bin/.passage-wrapped"
+            chmod u+w "$out/bin/.passage-wrapped"
+            substituteInPlace "$out/bin/.passage-wrapped" \
+              --replace-fail "${prev.passage}/lib/passage/platform.sh" \
+                             "${prev.passage}/lib/password-store/platform.sh"
+            chmod 0555 "$out/bin/.passage-wrapped"
+            orig_path=$(grep -aoE '/nix/store/[A-Za-z0-9._+-]+/bin(:/nix/store/[A-Za-z0-9._+-]+/bin)+' "${prev.passage}/bin/passage" | head -n 1)
+            test -n "$orig_path"
+            makeWrapper "$out/bin/.passage-wrapped" "$out/bin/passage" \
+              --prefix PATH : "${conceal-pbcopy}/bin:$orig_path"
+          '';
+        };
+      }
+    )
   ];
 
   security.pam.services.sudo_local = {
