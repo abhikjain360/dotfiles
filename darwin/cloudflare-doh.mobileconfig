@@ -11,10 +11,10 @@
 				<string>HTTPS</string>
 				<key>ServerAddresses</key>
 				<array>
-					<string>1.1.1.1</string>
-					<string>1.0.0.1</string>
 					<string>2606:4700:4700::1111</string>
 					<string>2606:4700:4700::1001</string>
+					<string>1.1.1.1</string>
+					<string>1.0.0.1</string>
 				</array>
 				<key>ServerURL</key>
 				<string>https://cloudflare-dns.com/dns-query</string>
@@ -24,7 +24,7 @@
 			<key>PayloadDisplayName</key>
 			<string>Cloudflare DoH (PQ TLS)</string>
 			<key>PayloadIdentifier</key>
-			<string>xyz.abhikjain.dns.cloudflare-doh</string>
+			<string>com.apple.dnsSettings.managed.e6c8b412-9f31-4d7e-a915-7b2e40c8f311</string>
 			<key>PayloadType</key>
 			<string>com.apple.dnsSettings.managed</string>
 			<key>PayloadUUID</key>
@@ -45,6 +45,8 @@
 	<string>Abhik Jain</string>
 	<key>PayloadRemovalDisallowed</key>
 	<false/>
+	<key>PayloadScope</key>
+	<string>System</string>
 	<key>PayloadType</key>
 	<string>Configuration</string>
 	<key>PayloadUUID</key>
