@@ -1,0 +1,2 @@
+# Runtime-mutated Codex config (contains private local [projects.*] paths).
+codex/config.toml

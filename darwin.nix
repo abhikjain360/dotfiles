@@ -30,11 +30,11 @@ in
       dotfiles = "${config.home.homeDirectory}/.config/home-manager";
     in
     {
-      home.file = {
-        ".codex/config.toml".source = config.lib.file.mkOutOfStoreSymlink "${dotfiles}/codex/config.toml";
-
-        ".local/bin/codex".source = config.lib.file.mkOutOfStoreSymlink "${dotfiles}/codex/bin/codex";
-      };
+      # ~/.codex/config.toml is intentionally left unmanaged (plain local file):
+      # Codex mutates it at runtime with local [projects.*] paths that should
+      # never live in this public dotfiles repo.
+      home.file.".local/bin/codex".source =
+        config.lib.file.mkOutOfStoreSymlink "${dotfiles}/codex/bin/codex";
 
       # Only config.toml: alauncher's secrets.toml (API keys) stays a plain local
       # file beside it, outside this repo.
