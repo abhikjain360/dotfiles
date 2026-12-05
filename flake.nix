@@ -12,7 +12,7 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
     sofka = {
-      url = "github:nklmilojevic/sofka/v0.37.0";
+      url = "github:nklmilojevic/sofka/v0.42.1";
       inputs.nixpkgs.follows = "nixpkgs";
       inputs.home-manager.follows = "home-manager";
     };
