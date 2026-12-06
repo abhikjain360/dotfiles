@@ -117,10 +117,7 @@ in
         "sntrup761x25519-sha512"
         "sntrup761x25519-sha512@openssh.com"
       ];
-      PubkeyAcceptedAlgorithms = [
-        "ssh-mldsa44-ed25519"
-        "ssh-mldsa44-ed25519-cert"
-      ];
+      PubkeyAcceptedAlgorithms = "ssh-mldsa44-ed25519,ssh-mldsa44-ed25519-cert";
       StreamLocalBindUnlink = true;
     };
   };
