@@ -196,17 +196,16 @@ in
     ''[{"do":"${resize}","undo":"${reset}","elevated":"false"}]'';
 
   # Headless capture session: sway with the userspace headless backend creates a
-  # virtual 1080p output with no seat/monitor, pinned to the NVIDIA render node
-  # (renderD128) so capture and NVENC stay on one GPU. Once up it imports its
-  # WAYLAND_DISPLAY into the user manager, starts the Sunshine service and execs
-  # Steam Big Picture.
+  # virtual 1080p output with no seat/monitor on the AMD iGPU (renderD129). Once
+  # up it imports its WAYLAND_DISPLAY into the user manager and starts Sunshine.
+  # Steam is intentionally NOT auto-started so the RTX 3050 stays idle until you
+  # actually launch a game/stream.
   systemd.user.services.sway-stream = {
     description = "Headless sway session — Sunshine capture surface";
     wantedBy = [ "default.target" ]; # user lingers, so this comes up at boot
     path = [
       pkgs.bash
       pkgs.systemd
-      config.programs.steam.package # `steam` for the Big Picture exec below
     ]; # sway's `exec` runs via sh -c → needs a shell + systemctl in PATH
     environment = {
       # gles2, NOT vulkan: on NVIDIA 595.x the wlroots vulkan renderer hands
@@ -235,12 +234,7 @@ in
       ExecStart = "${lib.getExe pkgs.sway} --unsupported-gpu -c ${pkgs.writeText "sway-stream.conf" ''
         output HEADLESS-1 mode 1920x1080@60Hz
         exec systemctl --user import-environment WAYLAND_DISPLAY SWAYSOCK XDG_CURRENT_DESKTOP && systemctl --user start sunshine.service
-        exec __NV_PRIME_RENDER_OFFLOAD=1 __VK_LAYER_NV_optimus=NVIDIA_only __GLX_VENDOR_LIBRARY_NAME=nvidia steam -gamepadui
       ''}";
-      # ^ PRIME offload on the Steam launch: Steam + every game it spawns render
-      # on the RTX 3050 (dGPU), presenting frames back to the iGPU-composited
-      # session. sway itself stays on the iGPU (clean capture); only rendering
-      # moves to the dGPU. Per-game override still possible via Steam launch opts.
       Restart = "on-failure";
       RestartSec = "3s";
     };
