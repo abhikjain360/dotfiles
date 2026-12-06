@@ -68,11 +68,14 @@ in
     HandleLidSwitchExternalPower = "ignore";
   };
 
-  # Cap battery charge at 80% (ASUS supports only the stop threshold).
+  # Cap battery charge at 80% (ASUS supports only the stop threshold) and use
+  # ASUS Balanced thermal profile on AC (TLP's default `performance` pins ASUS
+  # TUF fans to a ~3100–3200 RPM floor even at ~30°C idle).
   services.tlp = {
     enable = true;
     settings = {
       STOP_CHARGE_THRESH_BAT1 = 80;
+      PLATFORM_PROFILE_ON_AC = "balanced";
     };
   };
 
