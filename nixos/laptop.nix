@@ -198,6 +198,46 @@ in
     in
     ''[{"do":"${resize}","undo":"${reset}","elevated":"false"}]'';
 
+  # On-demand Moonlight apps: launch Steam Big Picture on the RTX 3050 via
+  # PRIME offload only when selected in Moonlight, and shut Steam down cleanly
+  # on Quit App so the laptop returns to silent idle.
+  services.sunshine.applications =
+    let
+      steam = lib.getExe config.programs.steam.package;
+      startSteam = pkgs.writeShellScript "sunshine-steam-start" ''
+        export __NV_PRIME_RENDER_OFFLOAD=1
+        export __NV_PRIME_RENDER_OFFLOAD_PROVIDER=NVIDIA-G0
+        export __GLX_VENDOR_LIBRARY_NAME=nvidia
+        export __VK_LAYER_NV_optimus=NVIDIA_only
+        exec ${pkgs.util-linux}/bin/setsid ${steam} -gamepadui
+      '';
+      stopSteam = pkgs.writeShellScript "sunshine-steam-stop" ''
+        ${steam} -shutdown >/dev/null 2>&1 || true
+      '';
+    in
+    {
+      env.PATH = "$(PATH):$(HOME)/.local/bin";
+      apps = [
+        {
+          name = "Steam Big Picture";
+          image-path = "steam.png";
+          detached = [ "${startSteam}" ];
+          prep-cmd = [
+            {
+              do = "";
+              undo = "${stopSteam}";
+            }
+          ];
+          exclude-global-prep-cmd = "false";
+        }
+        {
+          name = "Desktop";
+          image-path = "desktop.png";
+          exclude-global-prep-cmd = "false";
+        }
+      ];
+    };
+
   # Headless capture session: sway with the userspace headless backend creates a
   # virtual 1080p output with no seat/monitor on the AMD iGPU (renderD129). Once
   # up it imports its WAYLAND_DISPLAY into the user manager and starts Sunshine.
