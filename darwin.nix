@@ -499,7 +499,6 @@ in
       "calibre"
       "codex"
       "chatgpt"
-      "claude"
       "discord"
       "firefox"
       "flameshot"
