@@ -1,0 +1,1 @@
+exec uvx --python 3.13 --from 'claude-swap @ https://github.com/realiti4/claude-swap/archive/968186b92bd5b7d01bdb27bdad757827de9359ea.tar.gz' --with textual==8.2.8 --with truststore==0.10.4 cswap "$@"
