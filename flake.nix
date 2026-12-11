@@ -125,6 +125,7 @@
           args = {
             isArchLinux = true;
             isServer = true;
+            isWork = true;
           };
           modules = [ ./work.nix ];
         };

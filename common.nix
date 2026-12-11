@@ -6,6 +6,7 @@
   # Headless boxes (server, workserver, runpod): skip interactive-host extras
   # like podman.
   isServer,
+  isWork,
   # GPG commit/tag signing; true only where the key is reachable (Mac: native
   # key; laptop: agent forwarded over SSH from the Mac).
   gpgSign,
@@ -121,7 +122,7 @@ in
       [
         bat
         bun
-        (pkgs.callPackage ./pkgs/cl.nix { })
+        (pkgs.callPackage ./pkgs/cl/cl.nix { })
         curl
         difftastic
         dprint
@@ -161,6 +162,9 @@ in
       ++ lib.optionals (!isServer) [
         podman
         podman-compose
+      ]
+      ++ lib.optionals isWork [
+        (pkgs.callPackage ./pkgs/cswap/cswap-work.nix { })
       ];
 
     # Build Rust with clang as the link driver and mold as the actual linker
@@ -311,7 +315,7 @@ in
           if isDarwin then
             "sudo determinate-nixd upgrade && dr && rustup update && cargo install-update --all"
           else
-            lib.optionalString (!isServer) "bash \"$HOME/.config/home-manager/pkgs/update-helium.sh\" && "
+            lib.optionalString (!isServer) "bash \"$HOME/.config/home-manager/pkgs/helium/update-helium.sh\" && "
             + "{ ! command -v determinate-nixd >/dev/null || sudo determinate-nixd upgrade; } && rustup update && cargo install-update --all";
       }
       # docker daemon control — only meaningful where systemd runs (no

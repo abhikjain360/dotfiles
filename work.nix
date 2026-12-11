@@ -21,9 +21,22 @@
       postgresql
       spicedb-zed
       yarn
-
-      (pkgs.callPackage ./pkgs/cswap-work.nix { })
     ];
+  };
+
+  systemd = lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+    user.services.cswap-auto = {
+      Unit = {
+        Description = "Claude account auto-switch at 90% usage";
+        After = [ "network-online.target" ];
+      };
+      Service = {
+        ExecStart = "${pkgs.callPackage ./pkgs/cswap/cswap-work.nix { }}/bin/cswap-work auto";
+        Restart = "always";
+        RestartSec = 10;
+      };
+      Install.WantedBy = [ "default.target" ];
+    };
   };
 
   programs = {

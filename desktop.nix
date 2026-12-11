@@ -81,7 +81,7 @@ in
         firefox-bin
         flameshot
         ghostty
-        (pkgs.callPackage ./pkgs/helium.nix { })
+        (pkgs.callPackage ./pkgs/helium/helium.nix { })
         mpv
         obs-studio
       ]
