@@ -21,6 +21,8 @@
       postgresql
       spicedb-zed
       yarn
+
+      (pkgs.callPackage ./pkgs/cswap-work.nix { })
     ];
   };
 
