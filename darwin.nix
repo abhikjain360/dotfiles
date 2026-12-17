@@ -495,7 +495,6 @@ in
       "adobe-digital-editions"
       "android-platform-tools"
       "android-studio"
-      "antigravity"
       "calibre"
       "codex"
       "chatgpt"
