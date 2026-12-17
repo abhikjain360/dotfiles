@@ -83,6 +83,9 @@ in
 
     sessionVariables = {
       EDITOR = "nvim";
+      # Restrict zmx socket dirs & logs to owner-only (upstream defaults are 0750/0640).
+      ZMX_DIR_MODE = "0700";
+      ZMX_LOG_MODE = "0600";
     }
     // lib.optionalAttrs isDarwin {
       HOMEBREW_PREFIX = "/opt/homebrew";
@@ -145,6 +148,8 @@ in
         statix
         uv
         zellij
+        zmx
+        (pkgs.callPackage ./pkgs/zm/zm.nix { })
       ]
       ++ lib.optionals isDarwin [
         coreutils
@@ -246,13 +251,29 @@ in
       autocd = true;
       defaultKeymap = "viins";
 
-      initContent = lib.mkOrder 525 (
-        lib.optionalString isDarwin ''
-          if [[ -d /opt/homebrew/share/zsh/site-functions ]]; then
-            fpath=(/opt/homebrew/share/zsh/site-functions $fpath)
+      initContent = lib.mkMerge [
+        (lib.mkOrder 525 (
+          lib.optionalString isDarwin ''
+            if [[ -d /opt/homebrew/share/zsh/site-functions ]]; then
+              fpath=(/opt/homebrew/share/zsh/site-functions $fpath)
+            fi
+          ''
+        ))
+        ''
+          # Refresh forwarded SSH_AUTH_SOCK inside zmx sessions on reconnect (no eval).
+          if [[ -n "''${ZMX_SESSION:-}" ]] && command -v zmx >/dev/null 2>&1; then
+            _zmx_sync_ssh_auth_sock() {
+              local sock
+              sock=$(zmx print-env . SSH_AUTH_SOCK 2>/dev/null) || return 0
+              if [[ -n "$sock" && -S "$sock" ]]; then
+                export SSH_AUTH_SOCK="$sock"
+              fi
+            }
+            autoload -Uz add-zsh-hook
+            add-zsh-hook precmd _zmx_sync_ssh_auth_sock
           fi
         ''
-      );
+      ];
 
       history = {
         path = "$HOME/.zsh_history";
@@ -315,7 +336,9 @@ in
           if isDarwin then
             "sudo determinate-nixd upgrade && dr && rustup update && cargo install-update --all"
           else
-            lib.optionalString (!isServer) "bash \"$HOME/.config/home-manager/pkgs/helium/update-helium.sh\" && "
+            lib.optionalString (
+              !isServer
+            ) "bash \"$HOME/.config/home-manager/pkgs/helium/update-helium.sh\" && "
             + "{ ! command -v determinate-nixd >/dev/null || sudo determinate-nixd upgrade; } && rustup update && cargo install-update --all";
       }
       # docker daemon control — only meaningful where systemd runs (no
