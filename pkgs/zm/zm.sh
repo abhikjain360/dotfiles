@@ -113,7 +113,7 @@ attach_remote() {
   validate_name "session" "$session"
 
   if [[ -n "${ZMX_SESSION:-}" ]]; then
-    printf 'zm: note: already inside local zmx session %q (open a new Ghostty tab to avoid nesting)\n' "$ZMX_SESSION" >&2
+    printf 'zm: note: already inside local zmx session %q (open a new Zellij tab to avoid nesting)\n' "$ZMX_SESSION" >&2
   fi
 
   local remote_cmd

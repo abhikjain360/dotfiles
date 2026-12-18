@@ -504,7 +504,6 @@ in
       "flutter"
       "fuse-t"
       "fuse-t-sshfs"
-      "ghostty"
       "helium-browser"
       "keepassxc"
       "monitorcontrol"

@@ -68,6 +68,7 @@ in
         typst
         watch
         xournalpp
+        zellij
 
         # cargo tools
         cargo-expand
@@ -80,7 +81,6 @@ in
         discord
         firefox-bin
         flameshot
-        ghostty
         (pkgs.callPackage ./pkgs/helium/helium.nix { })
         mpv
         obs-studio
@@ -97,7 +97,12 @@ in
       ];
   };
 
+  programs.zsh.shellAliases = {
+    zda = "zellij da";
+    zka = "zellij ka";
+  };
+
   xdg.configFile = {
-    ghostty.source = config.lib.file.mkOutOfStoreSymlink "${dotfiles}/ghostty";
+    zellij.source = config.lib.file.mkOutOfStoreSymlink "${dotfiles}/zellij";
   };
 }

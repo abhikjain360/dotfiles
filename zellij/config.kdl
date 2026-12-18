@@ -448,7 +448,7 @@ show_startup_tips false
 // 
 // show_release_notes false
 
-// Native GPU terminal (`zellij terminal`) settings — matches Ghostty look & feel
+// Native GPU terminal (`zellij terminal`) settings
 terminal {
     font "FiraCode Nerd Font"
     font_size 12

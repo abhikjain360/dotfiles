@@ -6,7 +6,7 @@
 # RunPod GPU box profile.
 #
 # Intentionally thin: it reuses the whole environment from common.nix (zsh,
-# nvim, zellij, git, rustup, direnv, ...) and only adjusts what has to differ
+# nvim, zmx, git, rustup, direnv, ...) and only adjusts what has to differ
 # inside a RunPod container.
 #
 # CUDA lives nowhere in here. Each learning project pulls NVIDIA's cuda-oxide

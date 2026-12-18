@@ -149,7 +149,6 @@ in
         sd
         statix
         uv
-        zellij
         zmx
         (pkgs.callPackage ./pkgs/zm/zm.nix { })
       ]
@@ -325,12 +324,6 @@ in
         spd = "podman machine start";
         pc = "podman-compose";
 
-        # zellij
-        zs = "zellij -s";
-        zsa = "zellij -s a";
-        zda = "zellij da";
-        zka = "zellij ka";
-
         # update
         drc = lib.mkIf isDarwin "bash -euo pipefail \"$HOME/.config/home-manager/pkgs/cache-check.sh\" \"$HOME/.config/home-manager#darwinConfigurations.Luminerds-Laptop.system\"";
         dr = lib.mkIf isDarwin "drc && sudo darwin-rebuild switch --flake \"$HOME/.config/home-manager#Luminerds-Laptop\"";
@@ -477,7 +470,6 @@ in
   xdg.configFile = {
     beets.source = config.lib.file.mkOutOfStoreSymlink "${dotfiles}/beets";
     nvim.source = config.lib.file.mkOutOfStoreSymlink "${dotfiles}/nvim";
-    zellij.source = config.lib.file.mkOutOfStoreSymlink "${dotfiles}/zellij";
     "git/allowed_signers".text = "abhik@abhikjain.xyz ${sshSigningPubKey}\n";
   };
 }
