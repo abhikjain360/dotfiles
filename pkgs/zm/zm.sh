@@ -85,7 +85,7 @@ collect_sessions() {
           -o ClearAllForwardings=yes \
           -o ForwardAgent=no \
           -- "$h" \
-          'PATH="$HOME/.nix-profile/bin:/etc/profiles/per-user/$USER/bin:$PATH" zmx list --short 2>/dev/null || true' \
+          'PATH="$HOME/.nix-profile/bin:/etc/profiles/per-user/$USER/bin:$PATH" ZMX_DIR_MODE=0700 ZMX_LOG_MODE=0600 zmx list --short 2>/dev/null || true' \
           2>/dev/null | sed "s/^/${h}:/" >"$out" || true
     ) &
   done
@@ -104,7 +104,7 @@ attach_local() {
   validate_name "session" "$session"
   trap reset_title EXIT
   set_title "$session"
-  zmx attach "$session"
+  ZMX_NO_DETACH_KEY=1 zmx attach "$session"
 }
 
 attach_remote() {
@@ -119,8 +119,9 @@ attach_remote() {
   local remote_cmd
   # Remote PATH is single-quoted so $HOME/$USER/$PATH expand on the remote host.
   # $session is strictly validated above against ^[A-Za-z0-9][A-Za-z0-9._-]*$.
+  # ZMX_NO_DETACH_KEY=1 frees Ctrl+\ for Neovim terminal mode (<C-\> -> <C-\><C-n>).
   # shellcheck disable=SC2016
-  remote_cmd='PATH="$HOME/.nix-profile/bin:/etc/profiles/per-user/$USER/bin:$PATH" exec zmx attach '"$session"
+  remote_cmd='PATH="$HOME/.nix-profile/bin:/etc/profiles/per-user/$USER/bin:$PATH" ZMX_DIR_MODE=0700 ZMX_LOG_MODE=0600 ZMX_NO_DETACH_KEY=1 exec zmx attach '"$session"
 
   local stop=0
   trap 'stop=1' INT
@@ -180,7 +181,7 @@ kill_target() {
       validate_name "session" "$session"
       local remote_cmd
       # shellcheck disable=SC2016
-      remote_cmd='PATH="$HOME/.nix-profile/bin:/etc/profiles/per-user/$USER/bin:$PATH" zmx kill '"$session"
+      remote_cmd='PATH="$HOME/.nix-profile/bin:/etc/profiles/per-user/$USER/bin:$PATH" ZMX_DIR_MODE=0700 ZMX_LOG_MODE=0600 zmx kill '"$session"
       ssh -o BatchMode=yes -o ConnectTimeout=5 -o ClearAllForwardings=yes -o ForwardAgent=no -- "$host" "$remote_cmd"
     fi
   else

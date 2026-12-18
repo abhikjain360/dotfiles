@@ -83,9 +83,11 @@ in
 
     sessionVariables = {
       EDITOR = "nvim";
-      # Restrict zmx socket dirs & logs to owner-only (upstream defaults are 0750/0640).
+      # Restrict zmx socket dirs & logs to owner-only (upstream defaults are 0750/0640),
+      # and disable Ctrl+\ detach so Neovim terminal mode (<C-\> -> <C-\><C-n>) works.
       ZMX_DIR_MODE = "0700";
       ZMX_LOG_MODE = "0600";
+      ZMX_NO_DETACH_KEY = "1";
     }
     // lib.optionalAttrs isDarwin {
       HOMEBREW_PREFIX = "/opt/homebrew";
