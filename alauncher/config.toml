@@ -186,7 +186,7 @@ fi
 
 # Open/resume a remote (or local) zmx session in a new tab of your active `zellij terminal`,
 # or type a new target (e.g. laptop:gpu, compiler5:dev) to create and attach it.
-# Lists live sessions from local + laptop + netcup (never auto-SSHs to compiler5).
+# Lists live sessions from local + laptop + netcup + compiler5 (aliases from ~/.ssh/config).
 [[launcher.commands]]
 title = "Remote session (zm)"
 aliases = ["zm", "remote"]
@@ -226,6 +226,20 @@ aliases = ["zi", "inbox"]
 mode = "silent"
 run = '''
 LANG=en_US.UTF-8 LC_CTYPE=UTF-8 nohup zellij terminal --inbox >/dev/null 2>&1 </dev/null &
+'''
+
+# Paste macOS clipboard image into the active Zellij pane (auto-uploads over SSH to remote tabs).
+# Optional argument overrides target host: e.g. `img laptop`, `img compiler5`, `img local`.
+[[launcher.commands]]
+title = "Paste clipboard image"
+aliases = ["img", "pi"]
+mode = "compact"
+run = '''
+if [ $# -gt 0 ] && [ -n "$1" ]; then
+  zimg "$1"
+else
+  zimg
+fi
 '''
 
 [calculator]

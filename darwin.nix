@@ -211,8 +211,11 @@ in
     # - Control Center: only Display=24 is a plain key; the rest of the menu-bar
     #   layout is opaque serialized state.
     # - Wallpaper, display arrangement, TCC/privacy grants, Bluetooth pairing,
-    #   Wi-Fi credentials, Focus/notification rules, FileVault, Gatekeeper and
-    #   SIP (all on): no nix-darwin option.
+    #   Wi-Fi credentials, Focus/notification rules, FileVault, Gatekeeper, SIP
+    #   (all on), and universalaccess.reduceTransparency (already enabled in
+    #   Accessibility -> Display; com.apple.universalaccess is TCC-protected so
+    #   defaults write fails from a Nix-store zellij terminal binary without
+    #   re-granting Full Disk Access on every zellij update).
     # - Third-party launchd daemons (cloudflared, docker, podman helper, iBoysoft
     #   NTFS, Vanta) come from their own installers, not launchd.daemons.
     # - Verified with sudo: /etc/sudoers is stock macOS (no security.sudo.*
@@ -454,7 +457,6 @@ in
       };
 
       magicmouse.MouseButtonMode = "OneButton";
-      universalaccess.reduceTransparency = true;
       SoftwareUpdate.AutomaticallyInstallMacOSUpdates = true;
       iCal.CalendarSidebarShown = true;
       ActivityMonitor = {

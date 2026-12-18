@@ -3,7 +3,7 @@ KNOWN_HOSTS=(laptop netcup compiler5)
 usage() {
   cat <<'EOF'
 Usage:
-  zm [-a|--all | -w|--work]           Interactive picker (default: local + laptop + netcup on macOS)
+  zm [-a|--all | -w|--work]           Interactive picker (default: local + laptop + netcup + compiler5 on macOS)
   zm ls|list [-a|--all | -w|--work]   List sessions without fzf
   zm <name>                           Attach/create local zmx session (or <host>:main for laptop/netcup/compiler5)
   zm <host>:<name>                    Attach/create remote zmx session with auto-reconnect
@@ -36,10 +36,23 @@ set_title() {
   [[ -t 1 ]] && printf '\033]0;%s\007' "$1" || true
 }
 
+set_resurrect_cmd() {
+  if [[ -n "${ZELLIJ:-}" ]] && command -v zellij >/dev/null 2>&1; then
+    zellij action set-resurrect-command -- "$@" >/dev/null 2>&1 || true
+  fi
+}
+
+clear_resurrect_cmd() {
+  if [[ -n "${ZELLIJ:-}" ]] && command -v zellij >/dev/null 2>&1; then
+    zellij action set-resurrect-command --clear >/dev/null 2>&1 || true
+  fi
+}
+
 reset_title() {
   if [[ -n "${ZELLIJ:-}" ]] && command -v zellij >/dev/null 2>&1; then
     zellij action undo-rename-tab >/dev/null 2>&1 || true
   fi
+  clear_resurrect_cmd
   [[ -t 1 ]] && printf '\033]0;\007' || true
 }
 
@@ -54,7 +67,7 @@ default_remote_hosts() {
       ;;
     default)
       if [[ "$(uname -s)" == "Darwin" ]]; then
-        printf '%s\n' laptop netcup
+        printf '%s\n' laptop netcup compiler5
       fi
       ;;
   esac
@@ -80,8 +93,12 @@ collect_sessions() {
     out=$(printf '%s/%02d_%s' "$tmpdir" "$idx" "$h")
     idx=$((idx + 1))
     (
+      # ControlMaster=no: reuse an existing ControlMaster if present, but NEVER
+      # create a persistent master with ForwardAgent=no / ClearAllForwardings=yes
+      # (otherwise later interactive tabs lose SSH agent forwarding until reboot).
       ssh -o BatchMode=yes \
           -o ConnectTimeout=2 \
+          -o ControlMaster=no \
           -o ClearAllForwardings=yes \
           -o ForwardAgent=no \
           -- "$h" \
@@ -104,6 +121,7 @@ attach_local() {
   validate_name "session" "$session"
   trap reset_title EXIT
   set_title "$session"
+  set_resurrect_cmd zm "local:${session}"
   ZMX_NO_DETACH_KEY=1 zmx attach "$session"
 }
 
@@ -126,6 +144,7 @@ attach_remote() {
   local stop=0
   trap 'stop=1' INT
   trap reset_title EXIT
+  set_resurrect_cmd zm "${host}:${session}"
 
   while (( ! stop )); do
     set_title "${host}:${session}"
@@ -182,7 +201,7 @@ kill_target() {
       local remote_cmd
       # shellcheck disable=SC2016
       remote_cmd='PATH="$HOME/.nix-profile/bin:/etc/profiles/per-user/$USER/bin:$PATH" ZMX_DIR_MODE=0700 ZMX_LOG_MODE=0600 zmx kill '"$session"
-      ssh -o BatchMode=yes -o ConnectTimeout=5 -o ClearAllForwardings=yes -o ForwardAgent=no -- "$host" "$remote_cmd"
+      ssh -o BatchMode=yes -o ConnectTimeout=5 -o ControlMaster=no -o ClearAllForwardings=yes -o ForwardAgent=no -- "$host" "$remote_cmd"
     fi
   else
     validate_name "session" "$target"
@@ -196,9 +215,6 @@ pick_session() {
   sessions=$(collect_sessions "$scope")
 
   local header="Enter: attach or create (e.g. work, laptop:dev, compiler5:main)"
-  if [[ "$scope" == "default" && "$(uname -s)" == "Darwin" ]]; then
-    header="$header | zm -a includes compiler5"
-  fi
 
   local out rc=0
   out=$(printf '%s\n' "$sessions" | sed '/^$/d' | fzf \

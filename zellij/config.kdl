@@ -394,15 +394,16 @@ scrollback_editor "nvim"
 // Options:
 //   - true (default)
 //   - false
-// 
-session_serialization false
- 
+//
+session_serialization true
+
 // Whether pane viewports are serialized along with the session, default is false
+// Kept false so terminal output/scrollback is never written to disk in session cache.
 // Options:
 //   - true
 //   - false (default)
-// 
-// serialize_pane_viewport false
+//
+serialize_pane_viewport false
  
 // Scrollback lines to serialize along with the pane viewport when serializing sessions, 0
 // defaults to the scrollback size. If this number is higher than the scrollback size, it will

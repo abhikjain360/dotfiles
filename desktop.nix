@@ -89,6 +89,7 @@ in
         # for android dev
         jdk17
         xournalppApp
+        (pkgs.callPackage ./pkgs/zimg/zimg.nix { })
       ]
       ++ lib.optionals isWork [
         just
