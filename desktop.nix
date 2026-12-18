@@ -41,6 +41,8 @@ in
     }
     // lib.optionalAttrs isDarwin {
       ANDROID_HOME = "${config.home.homeDirectory}/Library/Android/sdk";
+      LANG = "en_US.UTF-8";
+      LC_CTYPE = "UTF-8";
     };
 
     packages =
@@ -69,6 +71,7 @@ in
         watch
         xournalpp
         zellij
+        (pkgs.callPackage ./pkgs/zcopy/zcopy.nix { })
 
         # cargo tools
         cargo-expand

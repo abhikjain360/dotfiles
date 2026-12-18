@@ -29,9 +29,20 @@ is_known_host() {
   return 1
 }
 
+own_zellij_tab_id() {
+  if [[ -n "${ZELLIJ:-}" && -n "${ZELLIJ_PANE_ID:-}" && "${ZELLIJ_PANE_ID}" =~ ^[0-9]+$ ]] \
+    && command -v zellij >/dev/null 2>&1; then
+    zellij action list-panes --tab --json 2>/dev/null \
+      | jq -r --argjson pid "$ZELLIJ_PANE_ID" '.[] | select(.is_plugin == false and .id == $pid) | .tab_id' \
+      | head -n 1
+  fi
+}
+
 set_title() {
-  if [[ -n "${ZELLIJ:-}" ]] && command -v zellij >/dev/null 2>&1; then
-    zellij action rename-tab "$1" >/dev/null 2>&1 || true
+  local tab_id=""
+  tab_id=$(own_zellij_tab_id) || tab_id=""
+  if [[ -n "$tab_id" ]]; then
+    zellij action rename-tab-by-id "$tab_id" "$1" >/dev/null 2>&1 || true
   fi
   [[ -t 1 ]] && printf '\033]0;%s\007' "$1" || true
 }
@@ -49,8 +60,10 @@ clear_resurrect_cmd() {
 }
 
 reset_title() {
-  if [[ -n "${ZELLIJ:-}" ]] && command -v zellij >/dev/null 2>&1; then
-    zellij action undo-rename-tab >/dev/null 2>&1 || true
+  local tab_id=""
+  tab_id=$(own_zellij_tab_id) || tab_id=""
+  if [[ -n "$tab_id" ]]; then
+    zellij action undo-rename-tab --tab-id "$tab_id" >/dev/null 2>&1 || true
   fi
   clear_resurrect_cmd
   [[ -t 1 ]] && printf '\033]0;\007' || true

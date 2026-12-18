@@ -346,11 +346,10 @@ scroll_buffer_size 100000
 // copy_command "wl-copy"                    // wayland
 // copy_command "pbcopy"                     // osx
 //
-// Pipe clipboard writes directly to pbcopy on macOS (forcing UTF-8 since GUI-launched
-// zellij servers inherit no LANG and pbcopy otherwise falls back to MacRoman).
+// Cross-platform clipboard wrapper (UTF-8 pbcopy on macOS, wl-copy/xclip on Linux desktop).
 // Also works around a zellij terminal v0.46.1 bug (zellij-org/zellij#6057 / PR #6062)
 // where OSC 52 sideband frames are truncated at 8192 bytes (~6140 bytes raw text).
-copy_command "env LANG=en_US.UTF-8 LC_CTYPE=UTF-8 pbcopy"
+copy_command "zcopy"
  
 // Choose the destination for copied text
 // Allows using the primary selection buffer (on x11/wayland) instead of the system clipboard.
