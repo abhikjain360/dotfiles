@@ -131,9 +131,9 @@ keybinds clear-defaults=true {
         bind "Alt l" { MoveFocusOrTab "right"; }
         bind "Alt n" { NewPane; }
         bind "Alt o" { MoveTab "right"; }
-        bind "Alt a" { GoToNextAttention; }
-        bind "Alt e" { EditScrollback; }
-        bind "Alt Shift i" { ToggleSessionCard; }
+        bind "Super e" "Ctrl Shift e" { EditScrollback; }
+        bind "Super i" "Ctrl Shift a" { GoToNextAttention; }
+        bind "Super Shift i" "Ctrl Shift i" { ToggleSessionCard; }
     }
     shared_except "locked" "scroll" "search" "tmux" {
         bind "Ctrl b" { SwitchToMode "tmux"; }
