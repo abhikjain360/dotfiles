@@ -174,7 +174,13 @@ else
   case "$name" in
     ""|-*|*[!A-Za-z0-9._-]*) exit 1 ;;
   esac
-  nohup zellij terminal -c "$name" >/dev/null 2>&1 </dev/null &
+  # Omitting `-c` for existing sessions routes through zellij-terminal's window
+  # policy: raises the existing window if open, or opens a fresh window if detached.
+  if zellij list-sessions --no-formatting 2>/dev/null | awk '{print $1}' | grep -Fxq "$name"; then
+    nohup zellij terminal "$name" >/dev/null 2>&1 </dev/null &
+  else
+    nohup zellij terminal -c "$name" >/dev/null 2>&1 </dev/null &
+  fi
 fi
 '''
 
