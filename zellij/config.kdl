@@ -245,7 +245,7 @@ load_plugins {
 // Choose the theme that is specified in the themes section.
 // Default: default
 // 
-// theme "dracula"
+theme "catppuccin-mocha"
  
 // Choose the base input mode of zellij.
 // Default: normal
@@ -307,7 +307,7 @@ load_plugins {
 //   - detach (Default)
 //   - quit
 // 
-on_force_close "quit"
+on_force_close "detach"
  
 // Configure the scroll back buffer size
 // This is the number of lines zellij stores for each pane in the scroll back
@@ -426,3 +426,43 @@ show_startup_tips false
 // Default: true
 // 
 // show_release_notes false
+
+// Native GPU terminal (`zellij terminal`) settings — matches Ghostty look & feel
+terminal {
+    font "FiraCode Nerd Font"
+    font_size 12
+    font_weight 450
+    ligatures true
+    system_fonts true
+    cursor_style "block"
+    macos_option_as_alt "left"
+    reuse_session_windows true
+    startup_mode "remember"
+    terminal_requests "existing_session"
+    initial_columns 200
+    initial_rows 55
+    allow_remote_clipboard_read false
+
+    // Catppuccin Mocha ANSI palette
+    theme {
+        foreground "#cdd6f4"
+        background "#1e1e2e"
+        cursor "#f5e0dc"
+        black "#45475a"
+        red "#f38ba8"
+        green "#a6e3a1"
+        yellow "#f9e2af"
+        blue "#89b4fa"
+        magenta "#f5c2e7"
+        cyan "#94e2d5"
+        white "#bac2de"
+        bright_black "#585b70"
+        bright_red "#f38ba8"
+        bright_green "#a6e3a1"
+        bright_yellow "#f9e2af"
+        bright_blue "#89b4fa"
+        bright_magenta "#f5c2e7"
+        bright_cyan "#94e2d5"
+        bright_white "#a6adc8"
+    }
+}

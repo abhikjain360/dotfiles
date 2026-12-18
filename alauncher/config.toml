@@ -141,6 +141,78 @@ else
 fi
 '''
 
+# Resume an existing Zellij session or type a new name to create one in `zellij terminal`.
+[[launcher.commands]]
+title = "Zellij sessions"
+aliases = ["z", "zj", "zellij"]
+choices = true
+mode = "silent"
+run = '''
+if [ $# -eq 0 ]; then
+  sessions=$(zellij list-sessions --no-formatting 2>/dev/null) || sessions=""
+  has_a=0
+  if printf '%s\n' "$sessions" | awk '{print $1}' | grep -Fxq "a"; then
+    has_a=1
+  fi
+  {
+    if [ -n "$sessions" ]; then
+      printf '%s\n' "$sessions" | while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        name=${line%% *}
+        rest=${line#"$name"}
+        rest=${rest# }
+        jq -nc --arg t "$name" --arg s "${rest:-Active Zellij session}" --arg v "$name" \
+          '{title: $t, subtitle: $s, value: $v}'
+      done
+    fi
+    if [ "$has_a" -eq 0 ]; then
+      jq -nc '{title: "a", subtitle: "New default Zellij session", value: "a"}'
+    fi
+  } | jq -cs '{id: "session", placeholder: "Pick or type a Zellij session name", allow_custom: true, custom_subtitle: "Create new Zellij session", items: .}'
+else
+  name="$2"
+  case "$name" in
+    ""|-*|*[!A-Za-z0-9._-]*) exit 1 ;;
+  esac
+  nohup zellij terminal -c "$name" >/dev/null 2>&1 </dev/null &
+fi
+'''
+
+# Open/resume a remote (or local) zmx session in a new tab of your active `zellij terminal`,
+# or type a new target (e.g. laptop:gpu, compiler5:dev) to create and attach it.
+# Lists live sessions from local + laptop + netcup (never auto-SSHs to compiler5).
+[[launcher.commands]]
+title = "Remote session (zm)"
+aliases = ["zm", "remote"]
+choices = true
+mode = "silent"
+run = '''
+if [ $# -eq 0 ]; then
+  live=$(zm ls 2>/dev/null) || live=""
+  {
+    if [ -n "$live" ]; then
+      printf '%s\n' "$live" | while IFS= read -r entry; do
+        [ -n "$entry" ] || continue
+        jq -nc --arg t "$entry" --arg s "Resume live zmx session in Zellij tab" --arg v "$entry" \
+          '{title: $t, subtitle: $s, value: $v}'
+      done
+    fi
+    for quick in laptop:main netcup:main compiler5:main; do
+      if ! printf '%s\n' "$live" | grep -Fxq "$quick"; then
+        jq -nc --arg t "$quick" --arg s "Connect / create via zm in Zellij tab" --arg v "$quick" \
+          '{title: $t, subtitle: $s, value: $v}'
+      fi
+    done
+  } | jq -cs '{id: "target", placeholder: "Pick or type host:session (e.g. laptop:dev)", allow_custom: true, custom_subtitle: "Create / attach via zm in Zellij tab", items: .}'
+else
+  target="$2"
+  case "$target" in
+    ""|-*|*[!A-Za-z0-9._:-]*) exit 1 ;;
+  esac
+  nohup zellij terminal -e zm "$target" >/dev/null 2>&1 </dev/null &
+fi
+'''
+
 [calculator]
 enabled = true
 rates_max_age = "12h"

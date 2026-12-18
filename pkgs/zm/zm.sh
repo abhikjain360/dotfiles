@@ -30,10 +30,16 @@ is_known_host() {
 }
 
 set_title() {
+  if [[ -n "${ZELLIJ:-}" ]] && command -v zellij >/dev/null 2>&1; then
+    zellij action rename-tab "$1" >/dev/null 2>&1 || true
+  fi
   [[ -t 1 ]] && printf '\033]0;%s\007' "$1" || true
 }
 
 reset_title() {
+  if [[ -n "${ZELLIJ:-}" ]] && command -v zellij >/dev/null 2>&1; then
+    zellij action undo-rename-tab >/dev/null 2>&1 || true
+  fi
   [[ -t 1 ]] && printf '\033]0;\007' || true
 }
 
