@@ -15,7 +15,7 @@ pkgs.writeShellApplication {
   text =
     if isDarwin then
       ''
-        exec /usr/bin/env LANG=en_US.UTF-8 LC_CTYPE=UTF-8 /usr/bin/pbcopy
+        exec /usr/bin/env -u LC_CTYPE LANG=en_US.UTF-8 /usr/bin/pbcopy
       ''
     else
       ''

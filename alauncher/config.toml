@@ -177,9 +177,9 @@ else
   # Omitting `-c` for existing sessions routes through zellij-terminal's window
   # policy: raises the existing window if open, or opens a fresh window if detached.
   if zellij list-sessions --no-formatting 2>/dev/null | awk '{print $1}' | grep -Fxq "$name"; then
-    LANG=en_US.UTF-8 LC_CTYPE=UTF-8 nohup zellij terminal "$name" >/dev/null 2>&1 </dev/null &
+    LANG=en_US.UTF-8 nohup zellij terminal "$name" >/dev/null 2>&1 </dev/null &
   else
-    LANG=en_US.UTF-8 LC_CTYPE=UTF-8 nohup zellij terminal -c "$name" >/dev/null 2>&1 </dev/null &
+    LANG=en_US.UTF-8 nohup zellij terminal -c "$name" >/dev/null 2>&1 </dev/null &
   fi
 fi
 '''
@@ -215,7 +215,7 @@ else
   case "$target" in
     ""|-*|*[!A-Za-z0-9._:-]*) exit 1 ;;
   esac
-  LANG=en_US.UTF-8 LC_CTYPE=UTF-8 nohup zellij terminal -e zm "$target" >/dev/null 2>&1 </dev/null &
+  LANG=en_US.UTF-8 nohup zellij terminal -e zm "$target" >/dev/null 2>&1 </dev/null &
 fi
 '''
 
@@ -225,7 +225,7 @@ title = "Zellij attention inbox"
 aliases = ["zi", "inbox"]
 mode = "silent"
 run = '''
-LANG=en_US.UTF-8 LC_CTYPE=UTF-8 nohup zellij terminal --inbox >/dev/null 2>&1 </dev/null &
+LANG=en_US.UTF-8 nohup zellij terminal --inbox >/dev/null 2>&1 </dev/null &
 '''
 
 # Paste macOS clipboard image into the active Zellij pane (auto-uploads over SSH to remote tabs).
