@@ -345,8 +345,11 @@ scroll_buffer_size 100000
 // copy_command "xclip -selection clipboard" // x11
 // copy_command "wl-copy"                    // wayland
 // copy_command "pbcopy"                     // osx
-// 
-// copy_command "pbcopy"
+//
+// Pipe clipboard writes directly to pbcopy on macOS.
+// Also works around a zellij terminal v0.46.1 bug (zellij-org/zellij#6057 / PR #6062)
+// where OSC 52 sideband frames are truncated at 8192 bytes (~6140 bytes raw text).
+copy_command "pbcopy"
  
 // Choose the destination for copied text
 // Allows using the primary selection buffer (on x11/wayland) instead of the system clipboard.
