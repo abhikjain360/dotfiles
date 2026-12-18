@@ -10,17 +10,22 @@
   home = {
     packages = with pkgs; [
       azure-cli
+      bacon
+      cargo-deny
+      cargo-machete
       cargo-nextest
+      clickhouse
       diesel-cli
       glab
       just
       sofka.packages.${pkgs.stdenv.hostPlatform.system}.sofka
       kubectl
-      kubeseal
-      mirrord
       postgresql
-      spicedb-zed
-      yarn
+      python3
+      sqlite-interactive
+      (writeShellScriptBin "pnpm" ''
+        exec ${nodejs_24}/bin/corepack pnpm "$@"
+      '')
     ];
   };
 
@@ -37,6 +42,11 @@
       };
       Install.WantedBy = [ "default.target" ];
     };
+  };
+
+  services.podman = {
+    enable = true;
+    autoUpdate.enable = false;
   };
 
   programs = {
