@@ -219,6 +219,15 @@ else
 fi
 '''
 
+# Toggle the Zellij desktop Attention Inbox across all sessions.
+[[launcher.commands]]
+title = "Zellij attention inbox"
+aliases = ["zi", "inbox"]
+mode = "silent"
+run = '''
+nohup zellij terminal --inbox >/dev/null 2>&1 </dev/null &
+'''
+
 [calculator]
 enabled = true
 rates_max_age = "12h"
