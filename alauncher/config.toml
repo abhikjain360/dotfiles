@@ -320,12 +320,15 @@ else
   case "$name" in
     ""|-*|*[!A-Za-z0-9._-]*) exit 1 ;;
   esac
-  # Omitting `-c` for existing sessions routes through zellij-terminal's window
-  # policy: raises the existing window if open, or opens a fresh window if detached.
+  # Launch via ~/Applications/Zellij.app so macOS registers a real .app bundle
+  # (Cmd+Tab, Dock icon, native notifications). Omitting `-c` for existing sessions
+  # raises the existing window if open, or opens a fresh window if detached.
+  zj="$HOME/Applications/Zellij.app/Contents/MacOS/zellij"
+  [ -x "$zj" ] || zj="zellij"
   if zellij list-sessions --no-formatting 2>/dev/null | awk '{print $1}' | grep -Fxq "$name"; then
-    LANG=en_US.UTF-8 nohup zellij terminal "$name" >/dev/null 2>&1 </dev/null &
+    LANG=en_US.UTF-8 /usr/bin/nohup "$zj" terminal "$name" >/dev/null 2>&1 </dev/null &
   else
-    LANG=en_US.UTF-8 nohup zellij terminal -c "$name" >/dev/null 2>&1 </dev/null &
+    LANG=en_US.UTF-8 /usr/bin/nohup "$zj" terminal -c "$name" >/dev/null 2>&1 </dev/null &
   fi
 fi
 '''
@@ -361,7 +364,9 @@ else
   case "$target" in
     ""|-*|*[!A-Za-z0-9._:-]*) exit 1 ;;
   esac
-  LANG=en_US.UTF-8 nohup zellij terminal -e zm "$target" >/dev/null 2>&1 </dev/null &
+  zj="$HOME/Applications/Zellij.app/Contents/MacOS/zellij"
+  [ -x "$zj" ] || zj="zellij"
+  LANG=en_US.UTF-8 /usr/bin/nohup "$zj" terminal -e zm "$target" >/dev/null 2>&1 </dev/null &
 fi
 '''
 
@@ -371,7 +376,9 @@ title = "Zellij attention inbox"
 aliases = ["zi", "inbox"]
 mode = "silent"
 run = '''
-LANG=en_US.UTF-8 nohup zellij terminal --inbox >/dev/null 2>&1 </dev/null &
+zj="$HOME/Applications/Zellij.app/Contents/MacOS/zellij"
+[ -x "$zj" ] || zj="zellij"
+LANG=en_US.UTF-8 /usr/bin/nohup "$zj" terminal --inbox >/dev/null 2>&1 </dev/null &
 '''
 
 # Paste macOS clipboard image into the active Zellij pane (auto-uploads over SSH to remote tabs).
@@ -397,23 +404,54 @@ mode = "compact"
 run = '''
 title="Tablet Whiteboard"
 existing=""
+existing_ro=0
 for p in $(pgrep -x scrcpy 2>/dev/null || true); do
-  case "$(/bin/ps -p "$p" -o args= 2>/dev/null)" in
-    *"--window-title=$title"*) existing="$p"; break ;;
+  pargs=$(/bin/ps -p "$p" -o args= 2>/dev/null || true)
+  case "$pargs" in
+    *"--window-title=$title"*)
+      existing="$p"
+      case "$pargs" in
+        *"--no-control"*) existing_ro=1 ;;
+      esac
+      break
+      ;;
   esac
 done
 
+focus_pid() {
+  /usr/bin/osascript -l JavaScript - "$1" <<'JXA' >/dev/null 2>&1 || true
+ObjC.import("AppKit");
+function run(argv) {
+  var pid = parseInt(argv[0], 10);
+  var app = $.NSRunningApplication.runningApplicationWithProcessIdentifier(pid);
+  if (!app.isNil()) { app.unhide(); app.activateWithOptions(3); }
+}
+JXA
+}
+
+stop_pid() {
+  [ -n "$1" ] || return 0
+  kill "$1" 2>/dev/null || true
+  i=0
+  while [ "$i" -lt 20 ] && kill -0 "$1" 2>/dev/null; do
+    sleep 0.05
+    i=$((i + 1))
+  done
+}
+
+want_ro=0
 case "$1" in
   off|stop|close)
     if [ -n "$existing" ]; then
-      kill "$existing" 2>/dev/null || true
+      stop_pid "$existing"
       echo "Tablet Whiteboard closed"
     else
       echo "Tablet Whiteboard already closed"
     fi
     exit 0
     ;;
-  ""|ro|readonly) ;;
+  ro|readonly) want_ro=1 ;;
+  "") want_ro=0 ;;
   *)
     echo "Use: tab, tab ro (read-only), or tab off"
     exit 1
@@ -421,9 +459,12 @@ case "$1" in
 esac
 
 if [ -n "$existing" ]; then
-  /usr/bin/osascript -e "tell application \"System Events\" to set frontmost of first process whose unix id is $existing to true" >/dev/null 2>&1 || true
-  echo "Tablet Whiteboard already open"
-  exit 0
+  if [ "$existing_ro" -eq "$want_ro" ]; then
+    focus_pid "$existing"
+    echo "Tablet Whiteboard focused"
+    exit 0
+  fi
+  stop_pid "$existing"
 fi
 
 # Prefer USB over wireless ADB when both transports for SM_X400 are connected.
@@ -455,13 +496,42 @@ else
   transport="Wi-Fi"
 fi
 
-if [ "$1" = "ro" ] || [ "$1" = "readonly" ]; then
+if [ "$want_ro" -eq 1 ]; then
   /usr/bin/nohup scrcpy --serial="$serial" --video-codec=h265 --video-bit-rate="$bitrate" --no-audio --no-control --max-fps=60 --window-title="$title" </dev/null >/dev/null 2>&1 &
+  new_pid=$!
   mode_label="read-only"
 else
   /usr/bin/nohup scrcpy --serial="$serial" --video-codec=h265 --video-bit-rate="$bitrate" --no-audio --no-clipboard-autosync --stay-awake --max-fps=60 --window-title="$title" </dev/null >/dev/null 2>&1 &
+  new_pid=$!
   mode_label="stay-awake"
 fi
+
+# Bring the SDL window to front as soon as scrcpy finishes connecting and maps it.
+(
+  /usr/bin/osascript -l JavaScript - "$new_pid" <<'JXA'
+ObjC.import("CoreGraphics");
+ObjC.import("AppKit");
+ObjC.import("Foundation");
+function run(argv) {
+  var pid = parseInt(argv[0], 10);
+  for (var attempt = 0; attempt < 40; attempt++) {
+    var app = $.NSRunningApplication.runningApplicationWithProcessIdentifier(pid);
+    if (attempt > 5 && (app.isNil() || app.isTerminated)) return;
+    var list = $.CGWindowListCopyWindowInfo($.kCGWindowListOptionOnScreenOnly, $.kCGNullWindowID);
+    var n = $.CFArrayGetCount(list);
+    for (var i = 0; i < n; i++) {
+      var d = ObjC.castRefToObject($.CFArrayGetValueAtIndex(list, i));
+      if (ObjC.unwrap(d.objectForKey("kCGWindowOwnerPID")) === pid &&
+          ObjC.unwrap(d.objectForKey("kCGWindowLayer")) === 0) {
+        if (!app.isNil()) app.activateWithOptions(3);
+        return;
+      }
+    }
+    $.NSThread.sleepForTimeInterval(0.15);
+  }
+}
+JXA
+) </dev/null >/dev/null 2>&1 &
 
 echo "Tablet Whiteboard ($transport · $mode_label)"
 '''
