@@ -25,9 +25,10 @@ in
   users.users.abhik.home = "/Users/abhik";
 
   home-manager.users.abhik =
-    { config, ... }:
+    { config, pkgs, ... }:
     let
       dotfiles = "${config.home.homeDirectory}/.config/home-manager";
+      browserpassHost = pkgs.callPackage ./pkgs/browserpass-host/browserpass-host.nix { };
     in
     {
       # ~/.codex/config.toml is intentionally left unmanaged (plain local file):
@@ -35,6 +36,21 @@ in
       # never live in this public dotfiles repo.
       home.file.".local/bin/codex".source =
         config.lib.file.mkOutOfStoreSymlink "${dotfiles}/codex/bin/codex";
+
+      # Browserpass native messaging host for Helium (all profiles), backed by
+      # Clipper (Touch ID on fetch) and KeePassXC work.kdbx.
+      home.file."Library/Application Support/net.imput.helium/NativeMessagingHosts/com.github.browserpass.native.json".text =
+        builtins.toJSON {
+          name = "com.github.browserpass.native";
+          description = "Browserpass native host backed by Clipper and KeePassXC";
+          path = "${browserpassHost}/bin/browserpass-host";
+          type = "stdio";
+          allowed_origins = [
+            "chrome-extension://naepdomgkenhinolocfifgehidddafch/"
+            "chrome-extension://pjmbgaakjkbhpopmakjoedenlfdmcdgm/"
+            "chrome-extension://klfoddkbhleoaabpmiigbmpbjfljimgb/"
+          ];
+        };
 
       # Only config.toml: alauncher's secrets.toml (API keys) stays a plain local
       # file beside it, outside this repo.
