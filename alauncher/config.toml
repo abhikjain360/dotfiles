@@ -447,19 +447,23 @@ if [ -z "$serial" ]; then
   exit 1
 fi
 
+if [ -n "$usb_serial" ]; then
+  bitrate="32M"
+  transport="USB"
+else
+  bitrate="20M"
+  transport="Wi-Fi"
+fi
+
 if [ "$1" = "ro" ] || [ "$1" = "readonly" ]; then
-  /usr/bin/nohup scrcpy --serial="$serial" --no-audio --no-control --max-fps=60 --window-title="$title" </dev/null >/dev/null 2>&1 &
+  /usr/bin/nohup scrcpy --serial="$serial" --video-codec=h265 --video-bit-rate="$bitrate" --no-audio --no-control --max-fps=60 --window-title="$title" </dev/null >/dev/null 2>&1 &
   mode_label="read-only"
 else
-  /usr/bin/nohup scrcpy --serial="$serial" --no-audio --no-clipboard-autosync --stay-awake --max-fps=60 --window-title="$title" </dev/null >/dev/null 2>&1 &
+  /usr/bin/nohup scrcpy --serial="$serial" --video-codec=h265 --video-bit-rate="$bitrate" --no-audio --no-clipboard-autosync --stay-awake --max-fps=60 --window-title="$title" </dev/null >/dev/null 2>&1 &
   mode_label="stay-awake"
 fi
 
-if [ -n "$usb_serial" ]; then
-  echo "Tablet Whiteboard (USB · $mode_label)"
-else
-  echo "Tablet Whiteboard (Wi-Fi · $mode_label)"
-fi
+echo "Tablet Whiteboard ($transport · $mode_label)"
 '''
 
 [calculator]
