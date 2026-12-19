@@ -487,6 +487,7 @@ in
       "chromaprint"
       "cocoapods"
       "libtool"
+      "m1ddc"
       "mpv"
       "opus"
       "pi-coding-agent"

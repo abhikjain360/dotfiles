@@ -91,6 +91,152 @@ esac || exit 1
 echo "Brightness ${out##* }"
 '''
 
+# Manage macOS sleep prevention via caffeinate in 3 states:
+# - si: keep system/processes awake even when the display sleeps (caffeinate -si)
+# - sdi: keep both display and system awake (caffeinate -sdi)
+# - off: stop our managed caffeinate process and allow normal sleep
+[[launcher.commands]]
+title = "Caffeinate"
+aliases = ["caf", "caffeine", "awake"]
+choices = true
+mode = "compact"
+run = '''
+state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/alauncher"
+pid_file="$state_dir/caffeinate.pid"
+my_uid=$(id -u)
+
+cur_mode="off"
+cur_pid=""
+if [ -r "$pid_file" ]; then
+  IFS= read -r pid < "$pid_file" || pid=""
+  case "$pid" in
+    ''|*[!0-9]*)
+      rm -f "$pid_file"
+      ;;
+    *)
+      proc_uid=$(/bin/ps -p "$pid" -o uid= 2>/dev/null | tr -d '[:space:]')
+      proc_cmd=$(/bin/ps -p "$pid" -o args= 2>/dev/null | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+      if [ "$proc_uid" = "$my_uid" ]; then
+        case "$proc_cmd" in
+          "/usr/bin/caffeinate -si")
+            cur_mode="si"
+            cur_pid="$pid"
+            ;;
+          "/usr/bin/caffeinate -sdi")
+            cur_mode="sdi"
+            cur_pid="$pid"
+            ;;
+          *)
+            rm -f "$pid_file"
+            ;;
+        esac
+      else
+        rm -f "$pid_file"
+      fi
+      ;;
+  esac
+fi
+
+emit_item() {
+  key="$1"
+  title="$2"
+  sub="$3"
+  if [ "$cur_mode" = "$key" ]; then
+    sub="● Active · $sub"
+  fi
+  jq -nc --arg t "$title" --arg s "$sub" --arg v "$key" \
+    '{title: $t, subtitle: $s, value: $v}'
+}
+
+stop_pid() {
+  pid_to_stop="$1"
+  [ -n "$pid_to_stop" ] || return 0
+  kill "$pid_to_stop" 2>/dev/null || true
+  i=0
+  while [ "$i" -lt 20 ] && kill -0 "$pid_to_stop" 2>/dev/null; do
+    sleep 0.05
+    i=$((i + 1))
+  done
+  if kill -0 "$pid_to_stop" 2>/dev/null; then
+    kill -9 "$pid_to_stop" 2>/dev/null || true
+  fi
+}
+
+if [ $# -eq 0 ]; then
+  case "$cur_mode" in
+    si)
+      placeholder="Currently: si (system awake, display can sleep)"
+      order="off sdi si"
+      ;;
+    sdi)
+      placeholder="Currently: sdi (display + system awake)"
+      order="off si sdi"
+      ;;
+    *)
+      placeholder="Currently: off (normal sleep)"
+      order="si sdi off"
+      ;;
+  esac
+
+  {
+    for key in $order; do
+      case "$key" in
+        si)  emit_item "si"  "si — System awake" "Keep processes running when screen turns off (caffeinate -si)" ;;
+        sdi) emit_item "sdi" "sdi — Display + system awake" "Keep display & processes awake (caffeinate -sdi)" ;;
+        off) emit_item "off" "off — Normal sleep" "Stop caffeinate and allow normal sleep" ;;
+      esac
+    done
+  } | jq -cs --arg p "$placeholder" '{id: "mode", placeholder: $p, items: .}'
+  exit 0
+fi
+
+target="$2"
+case "$target" in
+  si|sdi|off) ;;
+  *) echo "Unknown mode: $target" >&2; exit 1 ;;
+esac
+
+if [ "$target" = "$cur_mode" ]; then
+  case "$target" in
+    si)  jq -nc '{final: "Caffeinate: already system awake (-si)"}' ;;
+    sdi) jq -nc '{final: "Caffeinate: already display + system awake (-sdi)"}' ;;
+    off) jq -nc '{final: "Caffeinate: already off"}' ;;
+  esac
+  exit 0
+fi
+
+if [ "$target" = "off" ]; then
+  stop_pid "$cur_pid"
+  rm -f "$pid_file"
+  jq -nc '{final: "Caffeinate: off"}'
+  exit 0
+fi
+
+mkdir -p "$state_dir" || exit 1
+/usr/bin/nohup /usr/bin/caffeinate "-$target" </dev/null >/dev/null 2>&1 &
+new_pid=$!
+
+if ! kill -0 "$new_pid" 2>/dev/null; then
+  echo "Failed to start caffeinate -$target" >&2
+  exit 1
+fi
+
+tmp_file="$pid_file.$$"
+if ! printf '%s\n' "$new_pid" > "$tmp_file" || ! mv -f "$tmp_file" "$pid_file"; then
+  rm -f "$tmp_file"
+  kill "$new_pid" 2>/dev/null || true
+  echo "Failed to record caffeinate PID" >&2
+  exit 1
+fi
+
+stop_pid "$cur_pid"
+
+case "$target" in
+  si)  jq -nc '{final: "Caffeinate: system awake (-si)"}' ;;
+  sdi) jq -nc '{final: "Caffeinate: display + system awake (-sdi)"}' ;;
+esac
+'''
+
 # Lists your Clipper password entries, then your KeePassXC entries as kp/<group>/<entry>;
 # Enter types the entry's password into the app you were in. Listing needs no Touch ID;
 # Clipper asks for Touch ID when you pick an entry. "pass gma" opens the list already
