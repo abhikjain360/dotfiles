@@ -493,6 +493,7 @@ in
       "pi-coding-agent"
       "pinentry-mac"
       "pkg-config"
+      "scrcpy"
     ];
     casks = [
       "adobe-digital-editions"

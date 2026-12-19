@@ -388,6 +388,80 @@ else
 fi
 '''
 
+# Mirror the Samsung Galaxy Tab (SM_X400) into a shareable macOS window via scrcpy.
+# "tab" opens/focuses it (prefers USB over wireless ADB), "tab ro" opens read-only, "tab off" closes it.
+[[launcher.commands]]
+title = "Tablet Whiteboard"
+aliases = ["tab", "whiteboard", "draw"]
+mode = "compact"
+run = '''
+title="Tablet Whiteboard"
+existing=""
+for p in $(pgrep -x scrcpy 2>/dev/null || true); do
+  case "$(/bin/ps -p "$p" -o args= 2>/dev/null)" in
+    *"--window-title=$title"*) existing="$p"; break ;;
+  esac
+done
+
+case "$1" in
+  off|stop|close)
+    if [ -n "$existing" ]; then
+      kill "$existing" 2>/dev/null || true
+      echo "Tablet Whiteboard closed"
+    else
+      echo "Tablet Whiteboard already closed"
+    fi
+    exit 0
+    ;;
+  ""|ro|readonly) ;;
+  *)
+    echo "Use: tab, tab ro (read-only), or tab off"
+    exit 1
+    ;;
+esac
+
+if [ -n "$existing" ]; then
+  /usr/bin/osascript -e "tell application \"System Events\" to set frontmost of first process whose unix id is $existing to true" >/dev/null 2>&1 || true
+  echo "Tablet Whiteboard already open"
+  exit 0
+fi
+
+# Prefer USB over wireless ADB when both transports for SM_X400 are connected.
+usb_serial=""
+wifi_serial=""
+devices=$(adb devices -l 2>/dev/null | awk '$2 == "device" && index($0, "model:SM_X400") { print $1 }')
+for s in $devices; do
+  case "$s" in
+    *:*|*._adb-tls-connect._tcp*) [ -z "$wifi_serial" ] && wifi_serial="$s" ;;
+    *) [ -z "$usb_serial" ] && usb_serial="$s" ;;
+  esac
+done
+serial="${usb_serial:-$wifi_serial}"
+
+if [ -z "$serial" ]; then
+  if adb devices -l 2>/dev/null | grep -q 'unauthorized'; then
+    echo "Tap Allow Debugging on Galaxy Tab" >&2
+  else
+    echo "Galaxy Tab not connected via ADB" >&2
+  fi
+  exit 1
+fi
+
+if [ "$1" = "ro" ] || [ "$1" = "readonly" ]; then
+  /usr/bin/nohup scrcpy --serial="$serial" --no-audio --no-control --max-fps=60 --window-title="$title" </dev/null >/dev/null 2>&1 &
+  mode_label="read-only"
+else
+  /usr/bin/nohup scrcpy --serial="$serial" --no-audio --no-clipboard-autosync --stay-awake --max-fps=60 --window-title="$title" </dev/null >/dev/null 2>&1 &
+  mode_label="stay-awake"
+fi
+
+if [ -n "$usb_serial" ]; then
+  echo "Tablet Whiteboard (USB · $mode_label)"
+else
+  echo "Tablet Whiteboard (Wi-Fi · $mode_label)"
+fi
+'''
+
 [calculator]
 enabled = true
 rates_max_age = "12h"
