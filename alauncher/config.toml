@@ -570,7 +570,7 @@ enabled = false # toggle via launcher "Hands-free" command (stays active until y
 wake_phrases = ["hey jarvis", "hey computer", "hey launcher"]
 off_phrases = ["goodbye jarvis", "goodbye computer", "goodbye launcher", "stop listening"]
 send_phrases = ["send it", "press enter", "hit enter"]
-end_pause = "1.5s"
+end_pause = "3s"
 wake_timeout = "6s"
 follow_up = "12s"
 
