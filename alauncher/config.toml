@@ -536,6 +536,150 @@ JXA
 echo "Tablet Whiteboard ($transport · $mode_label)"
 '''
 
+# Teach dictation memory in 1 second:
+#   teach zmx                     -> add vocabulary word
+#   teach cowhere -> Cohere       -> add accent/ASR confusion pair
+#   teach rule: keep zmx lower    -> add style/formatting rule
+[[launcher.commands]]
+title = "Teach dictation"
+aliases = ["teach", "learn"]
+mode = "compact"
+run = '''
+bin="$HOME/Applications/alauncher.app/Contents/MacOS/alauncher"
+if [ $# -eq 0 ] || [ -z "$1" ]; then
+  echo "Use: teach <word>, teach <heard> -> <intended>, or teach rule: <rule>"
+  exit 1
+fi
+"$bin" teach --bg "$@"
+'''
+
+# Open the last dictation (or `fix 2` for the previous one) in a standalone Zellij terminal + nvim.
+# Save & quit (:wq) to record the correction, copy the fixed text, and fold it into memory.md.
+[[launcher.commands]]
+title = "Fix last dictation"
+aliases = ["fix", "dfix"]
+mode = "silent"
+run = '''
+bin="$HOME/Applications/alauncher.app/Contents/MacOS/alauncher"
+hist="$HOME/Library/Application Support/alauncher/history.jsonl"
+if [ ! -s "$hist" ]; then
+  echo "No dictation in history yet" >&2
+  exit 1
+fi
+idx="${1:-1}"
+case "$idx" in
+  ''|*[!0-9]*) echo "Use: fix (or fix 2 for the previous dictation)" >&2; exit 1 ;;
+esac
+zj="$HOME/Applications/Zellij.app/Contents/MacOS/zellij"
+[ -x "$zj" ] || zj="zellij"
+tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/zj-fix.XXXXXX") || exit 1
+mkdir -p "$tmp_dir/sock" || exit 1
+tmp_cfg="$tmp_dir/config.kdl"
+if [ -r "$HOME/.config/zellij/config.kdl" ]; then
+  sed \
+    -e 's/^session_serialization true/session_serialization false/' \
+    -e 's/^on_force_close "detach"/on_force_close "quit"/' \
+    -e 's/initial_columns 200/initial_columns 110/' \
+    -e 's/initial_rows 55/initial_rows 28/' \
+    "$HOME/.config/zellij/config.kdl" > "$tmp_cfg"
+else
+  printf 'session_serialization false\non_force_close "quit"\n' > "$tmp_cfg"
+fi
+(
+  trap 'rm -rf "$tmp_dir"' EXIT
+  LANG=en_US.UTF-8 "$zj" --config "$tmp_cfg" terminal \
+    --standalone \
+    --socket-dir "$tmp_dir/sock" \
+    --startup-mode windowed \
+    -e "$bin" fix --index "$idx" --bg-distill
+) >/dev/null 2>&1 </dev/null &
+'''
+
+# Pick any recent dictation from history and edit it in a standalone Zellij terminal + nvim.
+[[launcher.commands]]
+title = "Fix recent dictation"
+aliases = ["fixh", "fix-history"]
+choices = true
+mode = "silent"
+run = '''
+bin="$HOME/Applications/alauncher.app/Contents/MacOS/alauncher"
+if [ $# -eq 0 ]; then
+  "$bin" history-choices --limit 25
+  exit $?
+fi
+id="$2"
+case "$id" in
+  ""|-*|*[!A-Fa-f0-9-]*) exit 1 ;;
+esac
+zj="$HOME/Applications/Zellij.app/Contents/MacOS/zellij"
+[ -x "$zj" ] || zj="zellij"
+tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/zj-fix.XXXXXX") || exit 1
+mkdir -p "$tmp_dir/sock" || exit 1
+tmp_cfg="$tmp_dir/config.kdl"
+if [ -r "$HOME/.config/zellij/config.kdl" ]; then
+  sed \
+    -e 's/^session_serialization true/session_serialization false/' \
+    -e 's/^on_force_close "detach"/on_force_close "quit"/' \
+    -e 's/initial_columns 200/initial_columns 110/' \
+    -e 's/initial_rows 55/initial_rows 28/' \
+    "$HOME/.config/zellij/config.kdl" > "$tmp_cfg"
+else
+  printf 'session_serialization false\non_force_close "quit"\n' > "$tmp_cfg"
+fi
+(
+  trap 'rm -rf "$tmp_dir"' EXIT
+  LANG=en_US.UTF-8 "$zj" --config "$tmp_cfg" terminal \
+    --standalone \
+    --socket-dir "$tmp_dir/sock" \
+    --startup-mode windowed \
+    -e "$bin" fix --id "$id" --bg-distill
+) >/dev/null 2>&1 </dev/null &
+'''
+
+# Inspect or hand-edit ~/Library/Application Support/alauncher/memory.md in Zellij + nvim.
+[[launcher.commands]]
+title = "Edit dictation memory"
+aliases = ["dmem", "memory"]
+mode = "silent"
+run = '''
+bin="$HOME/Applications/alauncher.app/Contents/MacOS/alauncher"
+mem=$("$bin" memory-path) || exit 1
+nvim_bin=$(command -v nvim || echo nvim)
+zj="$HOME/Applications/Zellij.app/Contents/MacOS/zellij"
+[ -x "$zj" ] || zj="zellij"
+tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/zj-dmem.XXXXXX") || exit 1
+mkdir -p "$tmp_dir/sock" || exit 1
+tmp_cfg="$tmp_dir/config.kdl"
+if [ -r "$HOME/.config/zellij/config.kdl" ]; then
+  sed \
+    -e 's/^session_serialization true/session_serialization false/' \
+    -e 's/^on_force_close "detach"/on_force_close "quit"/' \
+    -e 's/initial_columns 200/initial_columns 110/' \
+    -e 's/initial_rows 55/initial_rows 34/' \
+    "$HOME/.config/zellij/config.kdl" > "$tmp_cfg"
+else
+  printf 'session_serialization false\non_force_close "quit"\n' > "$tmp_cfg"
+fi
+(
+  trap 'rm -rf "$tmp_dir"' EXIT
+  LANG=en_US.UTF-8 "$zj" --config "$tmp_cfg" terminal \
+    --standalone \
+    --socket-dir "$tmp_dir/sock" \
+    --startup-mode windowed \
+    -e "$nvim_bin" +1 -c 'setlocal wrap linebreak' "$mem"
+) >/dev/null 2>&1 </dev/null &
+'''
+
+# Manually re-distill logged dictation corrections into memory.md.
+[[launcher.commands]]
+title = "Distill dictation memory"
+aliases = ["distill"]
+mode = "compact"
+run = '''
+bin="$HOME/Applications/alauncher.app/Contents/MacOS/alauncher"
+"$bin" distill --force
+'''
+
 [calculator]
 enabled = true
 rates_max_age = "12h"
@@ -577,6 +721,13 @@ follow_up = "12s"
 [dictation.hands_free.cleanup]
 reasoning = "none" # fast (~0.5 s) like push-to-talk instead of default "high" (1-3 s)
 timeout = "15s"
+
+[dictation.memory]
+enabled = true # inject personal vocabulary, ASR confusions and style memory into [cleanup]
+include_app_context = true # tell [cleanup] which app you are dictating into
+auto_distill = true # fold logged corrections into memory.md via [cleanup] in the background
+max_chars = 2400
+corrections_limit = 500
 
 [cleanup]
 enabled = true
