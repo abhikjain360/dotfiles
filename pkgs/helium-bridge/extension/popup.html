@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Helium Bridge</title>
+  <style>
+    :root { color-scheme: dark; }
+    body {
+      margin: 0;
+      padding: 14px;
+      width: 270px;
+      font: 13px/1.4 -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+      background: #14161b;
+      color: #e5e7eb;
+    }
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 12px;
+    }
+    .title {
+      font-weight: 600;
+      font-size: 14px;
+    }
+    .pill {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: #374151;
+      color: #d1d5db;
+    }
+    .pill.ok { background: #14532d; color: #86efac; }
+    .pill.warn { background: #78350f; color: #fde68a; }
+    .pill.err { background: #7f1d1d; color: #fca5a5; }
+    .label {
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: #9ca3af;
+      margin: 10px 0 6px;
+    }
+    .profiles {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+    button {
+      border: 1px solid #2d3340;
+      background: #1d212a;
+      color: #e5e7eb;
+      border-radius: 8px;
+      padding: 8px 10px;
+      font: inherit;
+      cursor: pointer;
+      transition: background 0.12s, border-color 0.12s;
+    }
+    button:hover { background: #262c38; }
+    button.active-personal {
+      border-color: #22c55e;
+      background: #132a1e;
+      color: #bbf7d0;
+      font-weight: 600;
+    }
+    button.active-work {
+      border-color: #3b82f6;
+      background: #172554;
+      color: #bfdbfe;
+      font-weight: 600;
+    }
+    .controls {
+      display: flex;
+      gap: 8px;
+      margin-top: 12px;
+    }
+    .controls button { flex: 1; font-size: 12px; padding: 6px 8px; }
+    .meta {
+      margin-top: 12px;
+      padding-top: 10px;
+      border-top: 1px solid #232834;
+      font-size: 11px;
+      color: #9ca3af;
+      word-break: break-all;
+    }
+    .errtext { color: #fca5a5; margin-top: 6px; }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <span class="title">Helium Bridge</span>
+    <span id="status-pill" class="pill">…</span>
+  </div>
+
+  <div class="label">Bind this Helium profile as</div>
+  <div class="profiles">
+    <button id="btn-personal">1 Abhik<br><small>personal</small></button>
+    <button id="btn-work">2 Work<br><small>work</small></button>
+  </div>
+
+  <div class="controls">
+    <button id="btn-toggle">Pause</button>
+    <button id="btn-detach">Detach (0)</button>
+  </div>
+
+  <div class="meta">
+    <div id="socket-info">Select which profile this window belongs to.</div>
+    <div id="error-info" class="errtext"></div>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

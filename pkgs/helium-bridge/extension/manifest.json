@@ -1,0 +1,32 @@
+{
+  "manifest_version": 3,
+  "name": "Helium Bridge",
+  "version": "0.1.0",
+  "description": "Direct local Native Messaging and CDP bridge for AI agents (personal and work Helium profiles).",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA44GJZPPfsZ+PAbZMfALg8boYwi9UX3fioj3SBrwUEjzG74CQC7hjHY8pjSJW8NDJWkPX8B0fNYJqIEkK0Es/e5ic17NSXTim1Owqziw6/1KXm2t0H9+SEhvj11cFDlwE/FVFE2j7YHi6Q/9lr1tV5F3VlbdG/K1Mf0tMEBHKWQ98kCJfTzzLYYjCzYqo8nhLRrgpdzwmc9yLJG39RZYFR9TAq9FcW5yBwkYXIrQh+2taJjQuyIL7Ojs7hsJ89/2iOGX4ALUvx6RCKbyKw7KdJFh3FpyqzXoPKaPfUdgjHpA10te/8J5+fm5B7SL4tiFtjhYDUf2Ny2BwQo6xn/UMtQIDAQAB",
+  "permissions": [
+    "debugger",
+    "tabs",
+    "storage",
+    "nativeMessaging",
+    "alarms"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Helium Bridge",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "48": "icons/icon-48.png",
+      "128": "icons/icon-128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon-16.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  }
+}

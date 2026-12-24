@@ -29,8 +29,11 @@ in
     let
       dotfiles = "${config.home.homeDirectory}/.config/home-manager";
       browserpassHost = pkgs.callPackage ./pkgs/browserpass-host/browserpass-host.nix { };
+      heliumBridge = pkgs.callPackage ./pkgs/helium-bridge/helium-bridge.nix { };
     in
     {
+      home.packages = [ heliumBridge ];
+
       # ~/.codex/config.toml is intentionally left unmanaged (plain local file):
       # Codex mutates it at runtime with local [projects.*] paths that should
       # never live in this public dotfiles repo.
@@ -49,6 +52,18 @@ in
             "chrome-extension://naepdomgkenhinolocfifgehidddafch/"
             "chrome-extension://pjmbgaakjkbhpopmakjoedenlfdmcdgm/"
             "chrome-extension://klfoddkbhleoaabpmiigbmpbjfljimgb/"
+          ];
+        };
+
+      # Direct local Native Messaging + MCP bridge for Helium (1 Abhik & 2 Work profiles).
+      home.file."Library/Application Support/net.imput.helium/NativeMessagingHosts/com.abhik.helium_bridge.json".text =
+        builtins.toJSON {
+          name = "com.abhik.helium_bridge";
+          description = "Helium Bridge native messaging host for personal and work profiles";
+          path = "${heliumBridge}/bin/helium-bridge";
+          type = "stdio";
+          allowed_origins = [
+            "chrome-extension://nnaamhebmbgkojilhajpkejbebjapfjl/"
           ];
         };
 
