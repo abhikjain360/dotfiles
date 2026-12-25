@@ -7,16 +7,148 @@
 }:
 
 let
-  uid = 1004;
+  isLinux = pkgs.stdenv.hostPlatform.isLinux;
   podman = "${config.services.podman.package}/bin/podman";
+
+  # Docker CLI shim backed by rootless Podman:
+  # - Parses global flags so container-starting subcommands are still matched.
+  # - Only wraps container-starting actions in a transient systemd user scope
+  #   (preferring the host's systemd-run on non-NixOS, with a clean fallback
+  #   when no user D-Bus is available) so conmon/cgroups aren't tied to an SSH
+  #   or zmx scope; strips INVOCATION_ID either way.
+  # - Maps `-u <host-uid>` on `run`/`create` to PODMAN_USERNS=keep-id so bind
+  #   mounts keep host UID ownership, without overriding an explicit `--userns`
+  #   or `PODMAN_USERNS` and without hardcoding a UID.
+  dockerWrapper = pkgs.writeShellScriptBin "docker" ''
+    uid="$(${pkgs.coreutils}/bin/id -u)"
+    args=("$@")
+    n=''${#args[@]}
+    i=0
+
+    subcmd=""
+    while (( i < n )); do
+      arg="''${args[i]}"
+      case "$arg" in
+        --config | -c | --context | -H | --host | -l | --log-level | --tlscacert | --tlscert | --tlskey)
+          (( i += 2 ))
+          ;;
+        -*)
+          (( i += 1 ))
+          ;;
+        *)
+          subcmd="$arg"
+          (( i += 1 ))
+          break
+          ;;
+      esac
+    done
+
+    subsubcmd=""
+    case "$subcmd" in
+      container)
+        while (( i < n )); do
+          arg="''${args[i]}"
+          case "$arg" in
+            -*) (( i += 1 )) ;;
+            *)
+              subsubcmd="$arg"
+              (( i += 1 ))
+              break
+              ;;
+          esac
+        done
+        ;;
+      compose)
+        while (( i < n )); do
+          arg="''${args[i]}"
+          case "$arg" in
+            -f | --file | -p | --project-name | --profile | --env-file | --project-directory | --ansi | --progress | --parallel)
+              (( i += 2 ))
+              ;;
+            -*)
+              (( i += 1 ))
+              ;;
+            *)
+              subsubcmd="$arg"
+              (( i += 1 ))
+              break
+              ;;
+          esac
+        done
+        ;;
+    esac
+
+    if [[ "$subcmd" == "run" || "$subcmd" == "create" || ( "$subcmd" == "container" && ( "$subsubcmd" == "run" || "$subsubcmd" == "create" ) ) ]]; then
+      has_userns=0
+      need_keep_id=0
+      j=$i
+      while (( j < n )); do
+        arg="''${args[j]}"
+        case "$arg" in
+          --)
+            break
+            ;;
+          --userns | --userns=*)
+            has_userns=1
+            [[ "$arg" == "--userns" ]] && (( j += 1 ))
+            ;;
+          -u | --user)
+            if (( j + 1 < n )); then
+              val="''${args[j + 1]}"
+              if [[ "$val" == "$uid" || "$val" == "$uid:"* ]]; then
+                need_keep_id=1
+              fi
+              (( j += 1 ))
+            fi
+            ;;
+          -u=* | --user=*)
+            val="''${arg#*=}"
+            if [[ "$val" == "$uid" || "$val" == "$uid:"* ]]; then
+              need_keep_id=1
+            fi
+            ;;
+          -u"$uid" | -u"$uid":*)
+            need_keep_id=1
+            ;;
+        esac
+        (( j += 1 ))
+      done
+      if (( need_keep_id && !has_userns )) && [[ -z "''${PODMAN_USERNS:-}" ]]; then
+        export PODMAN_USERNS=keep-id
+      fi
+    fi
+
+    need_scope=0
+    case "$subcmd:$subsubcmd" in
+      run:* | start:* | restart:* | container:run | container:start | container:restart | compose:up | compose:run | compose:start | compose:restart)
+        need_scope=1
+        ;;
+    esac
+
+    if (( need_scope )); then
+      runtime_dir="''${XDG_RUNTIME_DIR:-/run/user/$uid}"
+      if [[ -x /usr/bin/systemd-run ]]; then
+        systemd_run=/usr/bin/systemd-run
+      else
+        systemd_run="${pkgs.systemd}/bin/systemd-run"
+      fi
+      if [[ -S "$runtime_dir/bus" || -n "''${DBUS_SESSION_BUS_ADDRESS:-}" ]]; then
+        export XDG_RUNTIME_DIR="$runtime_dir"
+        exec "$systemd_run" --user --scope --quiet --collect \
+          ${pkgs.coreutils}/bin/env -u INVOCATION_ID ${podman} "$@"
+      fi
+    fi
+
+    unset INVOCATION_ID
+    exec ${podman} "$@"
+  '';
 in
 {
   home = {
-    inherit uid;
-
-    file.".testcontainers.properties".text = ''
-      docker.host=unix:///run/user/${toString uid}/podman/podman.sock
-    '';
+    sessionVariables = lib.optionalAttrs isLinux {
+      DOCKER_HOST = "unix://\${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/podman/podman.sock";
+      TESTCONTAINERS_RYUK_DISABLED = "true";
+    };
 
     packages = with pkgs; [
       azure-cli
@@ -30,31 +162,18 @@ in
       just
       sofka.packages.${pkgs.stdenv.hostPlatform.system}.sofka
       kubectl
+      podman-compose
       postgresql
       python3
       sqlite-interactive
       (writeShellScriptBin "pnpm" ''
         exec ${nodejs_24}/bin/corepack pnpm "$@"
       '')
-      (writeShellScriptBin "docker" ''
-        case " $* " in
-          *" -u ${toString uid}"[\ :]* | *" --user"[\ =]"${toString uid}"[\ :]*)
-            export PODMAN_USERNS=keep-id
-            ;;
-        esac
-        case "$1" in
-          run | start | restart | container)
-            exec ${pkgs.systemd}/bin/systemd-run --user --scope --quiet --collect \
-              ${coreutils}/bin/env -u INVOCATION_ID ${podman} "$@"
-            ;;
-        esac
-        unset INVOCATION_ID
-        exec ${podman} "$@"
-      '')
+      dockerWrapper
     ];
   };
 
-  systemd = lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+  systemd = lib.optionalAttrs isLinux {
     user.services.cswap-auto = {
       Unit = {
         Description = "Claude account auto-switch at 90% usage";
@@ -69,7 +188,7 @@ in
     };
   };
 
-  xdg.configFile = {
+  xdg.configFile = lib.optionalAttrs isLinux {
     "systemd/user/podman.socket".source =
       "${config.services.podman.package}/share/systemd/user/podman.socket";
     "systemd/user/podman.service".source =
