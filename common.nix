@@ -126,6 +126,7 @@ in
       with pkgs;
       [
         bat
+        (pkgs.callPackage ./pkgs/bgjob/bgjob.nix { })
         bun
         (pkgs.callPackage ./pkgs/cl/cl.nix { })
         curl
