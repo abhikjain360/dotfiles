@@ -14,10 +14,13 @@ Config file: ${XDG_CONFIG_HOME:-~/.config}/msgbus/config.json (mode 0600)
 """
 
 import argparse
+import http.client
 import json
 import os
 import shlex
+import signal
 import socket
+import ssl
 import subprocess
 import sys
 import time
@@ -39,6 +42,19 @@ def local_token_path() -> Path:
     xdg = os.environ.get("XDG_STATE_HOME")
     base = Path(xdg).expanduser() if xdg else Path.home() / ".local" / "state"
     return base / "msgbus" / "token"
+
+
+def watch_cache_dir() -> Path:
+    override = os.environ.get("MSGBUS_WATCH_DIR")
+    if override:
+        return Path(override).expanduser()
+    xdg = os.environ.get("XDG_CACHE_HOME")
+    base = Path(xdg).expanduser() if xdg else Path.home() / ".cache"
+    return base / "msgbus" / "watch"
+
+
+def dirty_file_name(mailbox: str) -> str:
+    return urllib.parse.quote(mailbox, safe="-_.")
 
 
 def load_config() -> Dict[str, Any]:
@@ -351,8 +367,10 @@ def cmd_claim(args: argparse.Namespace, cfg: Dict[str, Any], raw_argv: List[str]
 def cmd_wait(args: argparse.Namespace, cfg: Dict[str, Any], raw_argv: List[str]) -> int:
     # Two-phase push-wait matching wm wait semantics:
     #   exit 0: printed new messages and confirmed read
-    #   exit 2: lost connection beyond reconnect window
+    #   exit 2: lost connection beyond reconnect window (when --reconnect-timeout > 0)
     #   exit 3: superseded by a newer listener with the same --as name
+    # When --reconnect-timeout 0, retry forever with bounded exponential backoff
+    # so laptop sleep or brief hub restarts never kill the listener.
     pairs: List[Tuple[str, str]] = [("mailbox", m) for m in args.mailbox]
     pairs.append(("confirm_later", "1"))
     pairs.append(("timeout", str(args.poll_timeout)))
@@ -362,6 +380,7 @@ def cmd_wait(args: argparse.Namespace, cfg: Dict[str, Any], raw_argv: List[str])
 
     deadline = time.monotonic() + args.reconnect_timeout
     first_err_at: Optional[float] = None
+    backoff = 2.0
 
     while True:
         try:
@@ -372,6 +391,7 @@ def cmd_wait(args: argparse.Namespace, cfg: Dict[str, Any], raw_argv: List[str])
                 timeout=args.poll_timeout + 15.0,
             )
             first_err_at = None
+            backoff = 2.0
             if status == 204:
                 continue
             msgs = res.get("messages") or []
@@ -400,19 +420,311 @@ def cmd_wait(args: argparse.Namespace, cfg: Dict[str, Any], raw_argv: List[str])
         except HttpError as exc:
             if exc.status == 409:
                 return 3
-            raise SystemExit(f"msgbus wait: {exc}")
+            if exc.status not in (502, 503, 504):
+                raise SystemExit(f"msgbus wait: {exc}")
+            now = time.monotonic()
+            if args.reconnect_timeout > 0:
+                if first_err_at is None:
+                    first_err_at = now
+                    deadline = now + args.reconnect_timeout
+                if now >= deadline:
+                    print(
+                        "msgbus wait: connection to hub lost; restart listener",
+                        file=sys.stderr,
+                    )
+                    return 2
+            time.sleep(backoff)
+            backoff = min(backoff * 2.0, 30.0)
         except TransportError:
             now = time.monotonic()
-            if first_err_at is None:
-                first_err_at = now
-                deadline = now + args.reconnect_timeout
-            if now >= deadline:
-                print(
-                    "msgbus wait: connection to hub lost; restart listener",
-                    file=sys.stderr,
-                )
-                return 2
-            time.sleep(3.0)
+            if args.reconnect_timeout > 0:
+                if first_err_at is None:
+                    first_err_at = now
+                    deadline = now + args.reconnect_timeout
+                if now >= deadline:
+                    print(
+                        "msgbus wait: connection to hub lost; restart listener",
+                        file=sys.stderr,
+                    )
+                    return 2
+            time.sleep(backoff)
+            backoff = min(backoff * 2.0, 30.0)
+
+
+def cmd_drain(args: argparse.Namespace, cfg: Dict[str, Any], raw_argv: List[str]) -> int:
+    payload: Dict[str, Any] = {
+        "mailboxes": args.mailbox,
+        "as": args.as_name or cfg["default_from"],
+    }
+    try:
+        _, res = http_json(cfg, "POST", "/api/drain", payload, timeout=args.timeout)
+    except TransportError:
+        if os.environ.get("MSGBUS_NO_SSH_FALLBACK"):
+            raise SystemExit("msgbus: hub unreachable")
+        return run_via_ssh(cfg, raw_argv)
+    except HttpError as exc:
+        raise SystemExit(f"msgbus drain: {exc}")
+
+    msgs = res.get("messages") or []
+    if args.json:
+        print(json.dumps(res, indent=2))
+        return 0
+    if not msgs:
+        return 0
+    print("\n\n".join(format_message(m) for m in msgs))
+    return 0
+
+
+def _supersede_old_watch_daemon(pid_path: Path) -> None:
+    if not pid_path.exists():
+        return
+    try:
+        old_pid = int(pid_path.read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return
+    if old_pid <= 1 or old_pid == os.getpid():
+        return
+    try:
+        r = subprocess.run(
+            ["ps", "-o", "args=", "-p", str(old_pid)],
+            capture_output=True,
+            text=True,
+            timeout=2,
+        )
+        if "watch-daemon" not in (r.stdout or ""):
+            return
+        os.kill(old_pid, signal.SIGTERM)
+    except (OSError, subprocess.SubprocessError):
+        return
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline:
+        try:
+            os.kill(old_pid, 0)
+        except OSError:
+            break
+        time.sleep(0.05)
+
+
+def cmd_watch_daemon(args: argparse.Namespace, cfg: Dict[str, Any], _raw: List[str]) -> int:
+    """Persistent push-hint SSE watcher (single writer of local dirty/ & healthy)."""
+    url = cfg["url"]
+    token = cfg["token"]
+    if not url:
+        print("msgbus watch-daemon: no hub configured; exiting", file=sys.stderr)
+        return 0
+
+    wdir = watch_cache_dir()
+    dirty_dir = wdir / "dirty"
+    healthy_path = wdir / "healthy"
+    pid_path = wdir / "watch.pid"
+    dirty_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    try:
+        os.chmod(wdir, 0o700)
+        os.chmod(dirty_dir, 0o700)
+    except OSError:
+        pass
+
+    _supersede_old_watch_daemon(pid_path)
+    tmp_pid = wdir / f"watch.pid.{os.getpid()}"
+    tmp_pid.write_text(f"{os.getpid()}\n", encoding="utf-8")
+    os.replace(tmp_pid, pid_path)
+
+    stop = [False]
+    active_conn: List[Optional[http.client.HTTPConnection]] = [None]
+
+    def handle_sig(_signum: int, _frame: Any) -> None:
+        stop[0] = True
+        conn = active_conn[0]
+        if conn is not None:
+            sock = getattr(conn, "sock", None)
+            if sock is not None:
+                try:
+                    sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+    signal.signal(signal.SIGTERM, handle_sig)
+    signal.signal(signal.SIGINT, handle_sig)
+
+    last_event_id = 0
+
+    def write_healthy() -> None:
+        tmp = wdir / f"healthy.{os.getpid()}.tmp"
+        payload = json.dumps(
+            {
+                "ts": time.time(),
+                "pid": os.getpid(),
+                "url": url,
+                "last_event_id": last_event_id,
+            }
+        )
+        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(payload + "\n")
+        os.replace(tmp, healthy_path)
+
+    def clear_healthy() -> None:
+        try:
+            healthy_path.unlink()
+        except FileNotFoundError:
+            pass
+
+    def set_dirty(mailbox: str) -> None:
+        p = dirty_dir / dirty_file_name(mailbox)
+        try:
+            fd = os.open(str(p), os.O_WRONLY | os.O_CREAT, 0o600)
+            os.close(fd)
+        except OSError:
+            pass
+
+    def clear_dirty(mailbox: str) -> None:
+        try:
+            (dirty_dir / dirty_file_name(mailbox)).unlink()
+        except FileNotFoundError:
+            pass
+
+    def reconcile_dirty(snapshot: Dict[str, Any]) -> None:
+        want = {
+            dirty_file_name(str(mb))
+            for mb, cnt in snapshot.items()
+            if mb and int(cnt) > 0
+        }
+        try:
+            existing = {p.name for p in dirty_dir.iterdir() if p.is_file()}
+        except OSError:
+            existing = set()
+        for name in want - existing:
+            try:
+                fd = os.open(str(dirty_dir / name), os.O_WRONLY | os.O_CREAT, 0o600)
+                os.close(fd)
+            except OSError:
+                pass
+        for name in existing - want:
+            try:
+                (dirty_dir / name).unlink()
+            except FileNotFoundError:
+                pass
+
+    def dispatch_event(ev_name: str, data_str: str) -> None:
+        try:
+            data = json.loads(data_str) if data_str else {}
+        except ValueError:
+            data = {}
+        if ev_name == "unread_snapshot":
+            reconcile_dirty(data.get("mailboxes") or {})
+        elif ev_name == "message":
+            rec = data.get("recipient")
+            if isinstance(rec, str) and rec:
+                set_dirty(rec)
+        elif ev_name == "requeued":
+            rec = data.get("recipient")
+            if isinstance(rec, str) and rec:
+                set_dirty(rec)
+        elif ev_name == "ack":
+            rem = data.get("remaining_stored")
+            if isinstance(rem, dict):
+                for mb, cnt in rem.items():
+                    if not isinstance(mb, str) or not mb:
+                        continue
+                    try:
+                        n = int(cnt)
+                    except (TypeError, ValueError):
+                        continue
+                    if n > 0:
+                        set_dirty(mb)
+                    else:
+                        clear_dirty(mb)
+        write_healthy()
+
+    parsed = urllib.parse.urlsplit(url)
+    scheme = parsed.scheme.lower()
+    host = parsed.hostname or "127.0.0.1"
+    port = parsed.port or (443 if scheme == "https" else 80)
+    base_path = parsed.path.rstrip("/")
+    watch_as = args.as_name or f"{cfg['default_from']}-watch"
+    ev_qs = urllib.parse.urlencode({"as": watch_as})
+    req_path = f"{base_path}/api/events?{ev_qs}"
+    ssl_ctx = ssl.create_default_context() if scheme == "https" else None
+
+    backoff = 1.0
+    try:
+        while not stop[0]:
+            conn: Optional[http.client.HTTPConnection] = None
+            try:
+                if scheme == "https":
+                    conn = http.client.HTTPSConnection(
+                        host, port, timeout=args.read_timeout, context=ssl_ctx
+                    )
+                else:
+                    conn = http.client.HTTPConnection(
+                        host, port, timeout=args.read_timeout
+                    )
+                active_conn[0] = conn
+                headers = {
+                    "Accept": "text/event-stream",
+                    "Cache-Control": "no-cache",
+                }
+                if token:
+                    headers["Authorization"] = f"Bearer {token}"
+                conn.request("GET", req_path, headers=headers)
+                resp = conn.getresponse()
+                if resp.status != 200:
+                    raise TransportError(f"HTTP {resp.status}")
+
+                ev_name = "message"
+                data_lines: List[str] = []
+                while not stop[0]:
+                    raw_line = resp.readline()
+                    if not raw_line:
+                        break
+                    line = raw_line.decode("utf-8", errors="replace").rstrip("\r\n")
+                    if line == "":
+                        if data_lines:
+                            dispatch_event(ev_name, "\n".join(data_lines))
+                            if ev_name == "unread_snapshot":
+                                backoff = 1.0
+                        ev_name = "message"
+                        data_lines = []
+                    elif line.startswith(":"):
+                        write_healthy()
+                    elif line.startswith("event:"):
+                        ev_name = line[6:].strip() or "message"
+                    elif line.startswith("data:"):
+                        data_lines.append(line[5:].lstrip(" "))
+                    elif line.startswith("id:"):
+                        try:
+                            last_event_id = int(line[3:].strip())
+                        except ValueError:
+                            pass
+            except (OSError, http.client.HTTPException, TransportError):
+                pass
+            finally:
+                active_conn[0] = None
+                if conn is not None:
+                    try:
+                        conn.close()
+                    except OSError:
+                        pass
+                clear_healthy()
+
+            if stop[0]:
+                break
+            sleep_until = time.monotonic() + backoff
+            while not stop[0] and time.monotonic() < sleep_until:
+                time.sleep(0.25)
+            backoff = min(backoff * 2.0, 15.0)
+    finally:
+        clear_healthy()
+        try:
+            if pid_path.exists() and pid_path.read_text(encoding="utf-8").strip() == str(os.getpid()):
+                pid_path.unlink()
+        except OSError:
+            pass
+    return 0
 
 
 def cmd_post(args: argparse.Namespace, cfg: Dict[str, Any], raw_argv: List[str]) -> int:
@@ -641,6 +953,18 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--reconnect-timeout", type=int, default=300)
     sp.add_argument("--json", action="store_true")
     sp.set_defaults(func=cmd_wait)
+
+    sp = sub.add_parser("drain", help="Atomically drain stored (unclaimed) messages for mailbox(es)")
+    sp.add_argument("--mailbox", action="append", required=True)
+    sp.add_argument("--as", dest="as_name")
+    sp.add_argument("--timeout", type=float, default=15.0)
+    sp.add_argument("--json", action="store_true")
+    sp.set_defaults(func=cmd_drain)
+
+    sp = sub.add_parser("watch-daemon", help="Run local push-hint SSE watcher daemon")
+    sp.add_argument("--as", dest="as_name")
+    sp.add_argument("--read-timeout", type=float, default=25.0)
+    sp.set_defaults(func=cmd_watch_daemon)
 
     sp = sub.add_parser("post", help="Post to a pub/sub channel")
     sp.add_argument("--channel", default="general")

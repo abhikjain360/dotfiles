@@ -12,12 +12,14 @@ import threading
 import time
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 DAEMON = ROOT / "msgbusd.mjs"
 CLI = ROOT / "msgbus.py"
+AGY_HOOK = Path.home() / ".gemini" / "config" / "hooks" / "msgbus-hook.py"
 
 
 def free_port() -> int:
@@ -32,11 +34,28 @@ class MsgbusTests(unittest.TestCase):
         self.data_dir = Path(self.td.name) / "data"
         self.port = free_port()
         self.url = f"http://127.0.0.1:{self.port}"
+        self.proc = self._start_daemon()
+
+        self.token_path = self.data_dir / "token"
+        self.token = self.token_path.read_text(encoding="utf-8").strip()
+        self.cli_env = dict(os.environ)
+        self.cli_env["MSGBUS_URL"] = self.url
+        self.cli_env["MSGBUS_TOKEN"] = self.token
+        self.cli_env["MSGBUS_NO_SSH_FALLBACK"] = "1"
+        self.cli_env["XDG_CONFIG_HOME"] = str(Path(self.td.name) / "cfg")
+        self.watch_dir = Path(self.td.name) / "watch"
+        self.cli_env["MSGBUS_WATCH_DIR"] = str(self.watch_dir)
+
+    def _start_daemon(self, extra_env: dict = None) -> subprocess.Popen:
         env = dict(os.environ)
         env["MSGBUS_DATA_DIR"] = str(self.data_dir)
         env["MSGBUS_PORT"] = str(self.port)
         env["MSGBUS_HOST"] = "127.0.0.1"
-        self.proc = subprocess.Popen(
+        env["MSGBUS_HANDED_OVER_TTL_MS"] = "400"
+        env["MSGBUS_REAP_INTERVAL_MS"] = "100"
+        if extra_env:
+            env.update(extra_env)
+        proc = subprocess.Popen(
             ["node", str(DAEMON)],
             env=env,
             stdout=subprocess.PIPE,
@@ -48,32 +67,27 @@ class MsgbusTests(unittest.TestCase):
             try:
                 with urllib.request.urlopen(f"{self.url}/health", timeout=0.5) as r:
                     if r.status == 200:
-                        break
+                        return proc
             except OSError:
-                time.sleep(0.1)
-        else:
-            out, err = self.proc.communicate(timeout=2)
-            self.fail(f"msgbusd failed to start:\n{out}\n{err}")
+                time.sleep(0.05)
+        out, err = proc.communicate(timeout=2)
+        self.fail(f"msgbusd failed to start:\n{out}\n{err}")
 
-        self.token_path = self.data_dir / "token"
-        self.token = self.token_path.read_text(encoding="utf-8").strip()
-        self.cli_env = dict(os.environ)
-        self.cli_env["MSGBUS_URL"] = self.url
-        self.cli_env["MSGBUS_TOKEN"] = self.token
-        self.cli_env["MSGBUS_NO_SSH_FALLBACK"] = "1"
-        self.cli_env["XDG_CONFIG_HOME"] = str(Path(self.td.name) / "cfg")
+    def _stop_proc(self, proc: subprocess.Popen) -> None:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=4)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=2)
+        if proc.stdout:
+            proc.stdout.close()
+        if proc.stderr:
+            proc.stderr.close()
 
     def tearDown(self) -> None:
-        self.proc.terminate()
-        try:
-            self.proc.wait(timeout=4)
-        except subprocess.TimeoutExpired:
-            self.proc.kill()
-            self.proc.wait(timeout=2)
-        if self.proc.stdout:
-            self.proc.stdout.close()
-        if self.proc.stderr:
-            self.proc.stderr.close()
+        self._stop_proc(self.proc)
         self.td.cleanup()
 
     def cli(self, *args: str, check: bool = True) -> subprocess.CompletedProcess:
@@ -252,12 +266,243 @@ class MsgbusTests(unittest.TestCase):
             self.assertEqual(rec[0]["live"], 1)
             self.assertIn("agent-1 (wait)", rec[0]["listeners"])
         finally:
-            w.terminate()
-            w.wait(timeout=4)
-            if w.stdout:
-                w.stdout.close()
-            if w.stderr:
-                w.stderr.close()
+            self._stop_proc(w)
+
+    def test_drain_atomic_disjoint_from_handed_over_and_reaper(self) -> None:
+        # Send m1, fetch it via confirm_later=1 (leaves it in handed_over without acking).
+        m1 = json.loads(
+            self.cli("send", "--to", "agy:race", "--from", "human", "--json", "first").stdout
+        )["message"]
+        req = urllib.request.Request(
+            f"{self.url}/api/wait?mailbox=agy%3Arace&confirm_later=1&timeout=5&as=w1",
+            headers={"Authorization": f"Bearer {self.token}"},
+        )
+        with urllib.request.urlopen(req, timeout=3) as resp:
+            handed = json.loads(resp.read().decode("utf-8"))["messages"]
+        self.assertEqual([m["id"] for m in handed], [m1["id"]])
+        self.assertEqual(handed[0]["state"], "handed_over")
+
+        # Send m2 while m1 is handed_over. Atomic drain must ONLY take m2 (never m1!).
+        m2 = json.loads(
+            self.cli("send", "--to", "agy:race", "--from", "human", "--json", "second").stdout
+        )["message"]
+        drained = json.loads(
+            self.cli("drain", "--mailbox", "agy:race", "--as", "hook", "--json").stdout
+        )
+        self.assertEqual([m["id"] for m in drained["messages"]], [m2["id"]])
+        self.assertEqual(drained["remaining_stored"]["agy:race"], 0)
+
+        # m1 is still unconfirmed (handed_over); reaper TTL=400ms must move it back to stored!
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline:
+            st = json.loads(self.cli("show", str(m1["id"]), "--json").stdout)["message"]["state"]
+            if st == "stored":
+                break
+            time.sleep(0.05)
+        else:
+            self.fail("handed_over message was not reaped back to stored")
+
+        # Now drain picks up the reaped m1 cleanly.
+        drained2 = json.loads(
+            self.cli("drain", "--mailbox", "agy:race", "--as", "hook", "--json").stdout
+        )
+        self.assertEqual([m["id"] for m in drained2["messages"]], [m1["id"]])
+
+    def test_watch_daemon_push_hints_and_reconnect(self) -> None:
+        mb = "agy:watch-test"
+        dirty_file = self.watch_dir / "dirty" / urllib.parse.quote(mb, safe="-_.")
+        healthy_file = self.watch_dir / "healthy"
+
+        # Queue m1 BEFORE watcher connects -> unread_snapshot must mark dirty immediately.
+        m1 = json.loads(
+            self.cli("send", "--to", mb, "--from", "human", "--json", "before connect").stdout
+        )["message"]
+
+        wd = subprocess.Popen(
+            [sys.executable, str(CLI), "watch-daemon", "--read-timeout", "3"],
+            env=self.cli_env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            deadline = time.monotonic() + 4.0
+            while time.monotonic() < deadline:
+                if healthy_file.exists() and dirty_file.exists():
+                    break
+                time.sleep(0.05)
+            else:
+                self.fail("watch-daemon did not create healthy + dirty from unread_snapshot")
+
+            # Drain m1 -> SSE ack(remaining=0) clears dirty automatically!
+            self.cli("drain", "--mailbox", mb, "--json")
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline:
+                if not dirty_file.exists():
+                    break
+                time.sleep(0.05)
+            else:
+                self.fail("dirty flag was not cleared after drain")
+
+            # Send m2 and m3; ack only m2 -> remaining_stored=1 keeps dirty set!
+            m2 = json.loads(
+                self.cli("send", "--to", mb, "--from", "human", "--json", "m2").stdout
+            )["message"]
+            m3 = json.loads(
+                self.cli("send", "--to", mb, "--from", "human", "--json", "m3").stdout
+            )["message"]
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline:
+                if dirty_file.exists():
+                    break
+                time.sleep(0.05)
+            self.assertTrue(dirty_file.exists())
+
+            self.cli("ack", str(m2["id"]), "--as", "tester")
+            time.sleep(0.25)
+            self.assertTrue(dirty_file.exists(), "dirty cleared even though m3 is still stored")
+
+            # Restart msgbusd -> watcher clears healthy, reconnects, and restores dirty for m3!
+            self._stop_proc(self.proc)
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline:
+                if not healthy_file.exists():
+                    break
+                time.sleep(0.05)
+            self.assertFalse(healthy_file.exists(), "healthy not cleared on hub disconnect")
+
+            self.proc = self._start_daemon()
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                if healthy_file.exists() and dirty_file.exists():
+                    break
+                time.sleep(0.05)
+            else:
+                self.fail("watch-daemon failed to reconnect and restore dirty state")
+            self.assertEqual(m1["recipient"], mb)
+            self.assertEqual(m3["recipient"], mb)
+        finally:
+            self._stop_proc(wd)
+
+    def test_agy_hooks_end_to_end(self) -> None:
+        if not AGY_HOOK.exists():
+            self.skipTest("agy hook not installed")
+
+        def run_hook(event: str, payload: dict) -> dict:
+            r = subprocess.run(
+                [sys.executable, str(AGY_HOOK), "--event", event],
+                input=json.dumps(payload),
+                env=self.cli_env,
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return json.loads(r.stdout)
+
+        # 1. Strictly dormant inside ~/work on all events.
+        work_payload = {
+            "conversationId": "abcd1234-0000-0000-0000-000000000000",
+            "cwd": str(Path.home() / "work" / "repo"),
+            "workspacePaths": [str(Path.home() / "work" / "repo")],
+            "terminationReason": "NO_TOOL_CALL",
+        }
+        for ev in ("SessionStart", "PreInvocation", "Stop"):
+            self.assertEqual(run_hook(ev, work_payload), {})
+
+        # Start watch-daemon so hooks run on the push-hint happy path.
+        wd = subprocess.Popen(
+            [sys.executable, str(CLI), "watch-daemon", "--read-timeout", "5"],
+            env=self.cli_env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        wait_proc = None
+        try:
+            deadline = time.monotonic() + 4.0
+            while time.monotonic() < deadline:
+                if (self.watch_dir / "healthy").exists():
+                    break
+                time.sleep(0.05)
+            self.assertTrue((self.watch_dir / "healthy").exists())
+
+            base = {
+                "conversationId": "deadbeef-1111-2222-3333-444444444444",
+                "cwd": "/tmp/demo-proj",
+                "workspacePaths": ["/tmp/demo-proj"],
+            }
+            mb = "agy:demo-proj-dead"
+            listener_as = "agy-deadbeef"
+
+            # 2. SessionStart injects mailbox + --reconnect-timeout 0.
+            ss = run_hook("SessionStart", base)
+            text = ss["injectSteps"][0]["systemMessage"]["systemMessage"]
+            self.assertIn(mb, text)
+            self.assertIn("--reconnect-timeout 0", text)
+
+            # 3. Clean PreInvocation returns {} with zero unread.
+            self.assertEqual(run_hook("PreInvocation", base), {})
+
+            # 4. Send message while busy -> watch-daemon dirties -> PreInvocation injects!
+            self.cli("send", "--to", mb, "--from", "phone", "mid-turn ping")
+            dirty_file = self.watch_dir / "dirty" / urllib.parse.quote(mb, safe="-_.")
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline:
+                if dirty_file.exists():
+                    break
+                time.sleep(0.05)
+            pi = run_hook("PreInvocation", base)
+            self.assertIn("mid-turn ping", pi["injectSteps"][0]["systemMessage"]["systemMessage"])
+            # Second PreInvocation must NOT double-deliver.
+            self.assertEqual(run_hook("PreInvocation", base), {})
+
+            # 5. Stop with USER_CANCELED never blocks.
+            self.assertEqual(
+                run_hook("Stop", {**base, "terminationReason": "USER_CANCELED", "continuationActive": False}),
+                {},
+            )
+
+            # 6. Stop with NO_TOOL_CALL and no listener forces continuation.
+            st1 = run_hook("Stop", {**base, "terminationReason": "NO_TOOL_CALL", "continuationActive": False})
+            self.assertEqual(st1.get("decision"), "continue")
+            self.assertIn(listener_as, st1.get("reason", ""))
+
+            # 7. Stop with continuationActive=True allows stop (bounded, never loops).
+            st2 = run_hook("Stop", {**base, "terminationReason": "NO_TOOL_CALL", "continuationActive": True})
+            self.assertEqual(st2, {})
+
+            # 8. Stop with unread message hands it over via continue.
+            self.cli("send", "--to", mb, "--from", "phone", "last second msg")
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline:
+                if dirty_file.exists():
+                    break
+                time.sleep(0.05)
+            st3 = run_hook("Stop", {**base, "terminationReason": "NO_TOOL_CALL", "continuationActive": False})
+            self.assertEqual(st3.get("decision"), "continue")
+            self.assertIn("last second msg", st3.get("reason", ""))
+
+            # 9. With live msgbus wait running and clean inbox, Stop returns {} cleanly!
+            wait_proc = subprocess.Popen(
+                [
+                    sys.executable, str(CLI), "wait",
+                    "--mailbox", mb, "--as", listener_as, "--reconnect-timeout", "0",
+                ],
+                env=self.cli_env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            time.sleep(0.3)
+            self.assertEqual(
+                run_hook("Stop", {**base, "terminationReason": "NO_TOOL_CALL", "continuationActive": False}),
+                {},
+            )
+        finally:
+            if wait_proc is not None:
+                self._stop_proc(wait_proc)
+            self._stop_proc(wd)
 
 
 if __name__ == "__main__":

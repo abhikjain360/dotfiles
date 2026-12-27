@@ -20,6 +20,7 @@ let
   # Platform checks; stdenv.isDarwin/isLinux are deprecated on modern nixpkgs.
   isDarwin = pkgs.stdenv.hostPlatform.isDarwin;
   isLinux = pkgs.stdenv.hostPlatform.isLinux;
+  msgbus = pkgs.callPackage ./pkgs/msgbus/msgbus.nix { };
 
   # Dedicated post-quantum hybrid SSH signing key (ML-DSA-44 + Ed25519) used for
   # Git & Jujutsu commit/tag signing (never added to any authorized_keys).
@@ -140,7 +141,7 @@ in
         htop
         jq
         lazyjj
-        (pkgs.callPackage ./pkgs/msgbus/msgbus.nix { }).cli
+        msgbus.cli
         neovim
         nixfmt
         nodejs_24
@@ -473,5 +474,41 @@ in
     beets.source = config.lib.file.mkOutOfStoreSymlink "${dotfiles}/beets";
     nvim.source = config.lib.file.mkOutOfStoreSymlink "${dotfiles}/nvim";
     "git/allowed_signers".text = "abhik@abhikjain.xyz ${sshSigningPubKey}\n";
+  };
+
+  # Local push-hint SSE watcher for personal msgbus (never enabled on workserver).
+  launchd.agents.msgbus-watch = lib.mkIf isDarwin {
+    enable = true;
+    config = {
+      ProgramArguments = [
+        "${msgbus.cli}/bin/msgbus"
+        "watch-daemon"
+      ];
+      RunAtLoad = true;
+      KeepAlive = {
+        SuccessfulExit = false;
+      };
+      ProcessType = "Background";
+      StandardOutPath = "${config.home.homeDirectory}/Library/Logs/msgbus-watch.log";
+      StandardErrorPath = "${config.home.homeDirectory}/Library/Logs/msgbus-watch.log";
+    };
+  };
+
+  systemd = lib.optionalAttrs (isLinux && !isWork) {
+    user.services.msgbus-watch = {
+      Unit = {
+        Description = "Local push-hint SSE watcher for personal msgbus";
+        After = [
+          "network-online.target"
+          "msgbusd.service"
+        ];
+      };
+      Service = {
+        ExecStart = "${msgbus.cli}/bin/msgbus watch-daemon";
+        Restart = "on-failure";
+        RestartSec = 3;
+      };
+      Install.WantedBy = [ "default.target" ];
+    };
   };
 }

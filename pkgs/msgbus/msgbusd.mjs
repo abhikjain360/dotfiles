@@ -31,7 +31,15 @@ const TOKEN_PATH = path.join(DATA_DIR, "token");
 const DB_PATH = path.join(DATA_DIR, "msgbus.sqlite");
 const UI_PATH = process.env.MSGBUS_UI_PATH || path.join(__dirname, "ui.html");
 const MAX_BODY_BYTES = 256 * 1024;
-const SSE_KEEPALIVE_MS = 25_000;
+const SSE_KEEPALIVE_MS = 15_000;
+const HANDED_OVER_TTL_MS = Math.max(
+  Number(process.env.MSGBUS_HANDED_OVER_TTL_MS || "60000") || 60_000,
+  100,
+);
+const REAP_INTERVAL_MS = Math.max(
+  Number(process.env.MSGBUS_REAP_INTERVAL_MS || "15000") || 15_000,
+  50,
+);
 const STARTED_AT = Date.now();
 
 const NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9:._-]{0,63}$/;
@@ -345,6 +353,40 @@ function notifyWaiters(recipient) {
   }
 }
 
+function remainingStoredMap(recipients) {
+  const unique = [...new Set(recipients.filter(Boolean))];
+  if (!unique.length) return {};
+  const out = {};
+  for (const mb of unique) out[mb] = 0;
+  const ph = unique.map(() => "?").join(",");
+  const rows = db
+    .prepare(
+      `SELECT recipient, COUNT(*) AS n FROM messages
+       WHERE recipient IN (${ph}) AND state = 'stored'
+       GROUP BY recipient`,
+    )
+    .all(...unique);
+  for (const r of rows) out[r.recipient] = Number(r.n);
+  return out;
+}
+
+function unreadStoredSnapshot(mailboxSet) {
+  const rows = db
+    .prepare(
+      `SELECT recipient, COUNT(*) AS n FROM messages
+       WHERE state = 'stored'
+       GROUP BY recipient`,
+    )
+    .all();
+  const out = {};
+  for (const r of rows) {
+    if (mailboxSet === null || mailboxSet.has(r.recipient)) {
+      out[r.recipient] = Number(r.n);
+    }
+  }
+  return out;
+}
+
 function handleSend(body) {
   const from = assertName(body.from, "from");
   const to = assertName(body.to, "to");
@@ -391,12 +433,57 @@ function handleSend(body) {
     )
     .get(Number(r.lastInsertRowid));
 
-  setImmediate(() => {
-    broadcastSse("message", msg, msg.recipient, msg.id);
-    notifyWaiters(msg.recipient);
-  });
+  // Emit SSE synchronously in the same JS turn as the SQLite INSERT so FIFO
+  // SSE event ordering strictly matches SQLite commit order (no send/ack race).
+  broadcastSse("message", msg, msg.recipient, msg.id);
+  notifyWaiters(msg.recipient);
 
   return { duplicate: false, message: msg };
+}
+
+function handleDrain(body) {
+  const list = [];
+  if (Array.isArray(body.mailboxes)) {
+    for (const m of body.mailboxes) list.push(assertName(m, "mailbox"));
+  } else if (body.mailbox) {
+    list.push(assertName(body.mailbox, "mailbox"));
+  }
+  if (!list.length) throw httpError(400, "mailbox or mailboxes required");
+  const unique = [...new Set(list)];
+  const ph = unique.map(() => "?").join(",");
+  // Drain ONLY state = 'stored' rows (never 'handed_over'), guaranteeing
+  // mutual exclusion with two-phase `msgbus wait` delivery.
+  const rows = db
+    .prepare(
+      `SELECT id, sender, recipient, priority, title, body, reply_to, state, claimed_by, created_at
+       FROM messages
+       WHERE recipient IN (${ph}) AND state = 'stored'
+       ORDER BY id ASC
+       LIMIT 50`,
+    )
+    .all(...unique);
+  if (!rows.length) {
+    return { messages: [], remaining_stored: remainingStoredMap(unique) };
+  }
+  const ts = nowIso();
+  const upd = db.prepare(
+    `UPDATE messages SET state = 'read', read_at = ? WHERE id = ? AND state = 'stored'`,
+  );
+  const drained = [];
+  for (const r of rows) {
+    const info = upd.run(ts, r.id);
+    if (info.changes) drained.push({ ...r, state: "read", read_at: ts });
+  }
+  const remaining_stored = remainingStoredMap(unique);
+  if (drained.length) {
+    broadcastSse("ack", {
+      ids: drained.map((m) => m.id),
+      state: "read",
+      as: body.as || null,
+      remaining_stored,
+    });
+  }
+  return { messages: drained, remaining_stored };
 }
 
 function handleAck(body) {
@@ -406,6 +493,7 @@ function handleAck(body) {
   if (!ids.length) throw httpError(400, "ids must be a non-empty array of integers");
   const targetState = body.state === "acked" ? "acked" : "read";
   const ts = nowIso();
+  const lookup = db.prepare(`SELECT recipient FROM messages WHERE id = ?`);
   const stmt =
     targetState === "acked"
       ? db.prepare(
@@ -416,13 +504,22 @@ function handleAck(body) {
         );
 
   let updated = 0;
+  const recipients = [];
   for (const id of ids) {
+    const row = lookup.get(id);
+    if (row) recipients.push(row.recipient);
     const info =
       targetState === "acked" ? stmt.run(ts, ts, id) : stmt.run(ts, id);
     updated += Number(info.changes || 0);
   }
-  broadcastSse("ack", { ids, state: targetState, as: body.as || null });
-  return { updated, ids, state: targetState };
+  const remaining_stored = remainingStoredMap(recipients);
+  broadcastSse("ack", {
+    ids,
+    state: targetState,
+    as: body.as || null,
+    remaining_stored,
+  });
+  return { updated, ids, state: targetState, remaining_stored };
 }
 
 function handleRequeue(body) {
@@ -434,18 +531,54 @@ function handleRequeue(body) {
     `UPDATE messages SET state = 'stored', handed_over_at = NULL WHERE id = ? AND state = 'handed_over'`,
   );
   let requeued = 0;
-  const recipients = new Set();
+  const byRecipient = new Map();
   const lookup = db.prepare(`SELECT recipient FROM messages WHERE id = ?`);
   for (const id of ids) {
     const info = stmt.run(id);
     if (info.changes) {
       requeued += Number(info.changes);
       const row = lookup.get(id);
-      if (row) recipients.add(row.recipient);
+      if (row) {
+        if (!byRecipient.has(row.recipient)) byRecipient.set(row.recipient, []);
+        byRecipient.get(row.recipient).push(id);
+      }
     }
   }
-  for (const rec of recipients) setImmediate(() => notifyWaiters(rec));
+  for (const [rec, recIds] of byRecipient.entries()) {
+    broadcastSse("requeued", { recipient: rec, ids: recIds }, rec);
+    notifyWaiters(rec);
+  }
   return { requeued };
+}
+
+function reapStaleHandedOver() {
+  const cutoff = new Date(Date.now() - HANDED_OVER_TTL_MS).toISOString();
+  const stale = db
+    .prepare(
+      `SELECT id, recipient FROM messages
+       WHERE state = 'handed_over' AND handed_over_at IS NOT NULL AND handed_over_at <= ?
+       ORDER BY id ASC`,
+    )
+    .all(cutoff);
+  if (!stale.length) return 0;
+  const upd = db.prepare(
+    `UPDATE messages SET state = 'stored', handed_over_at = NULL WHERE id = ? AND state = 'handed_over'`,
+  );
+  const byRecipient = new Map();
+  let requeued = 0;
+  for (const row of stale) {
+    const info = upd.run(row.id);
+    if (info.changes) {
+      requeued++;
+      if (!byRecipient.has(row.recipient)) byRecipient.set(row.recipient, []);
+      byRecipient.get(row.recipient).push(row.id);
+    }
+  }
+  for (const [rec, recIds] of byRecipient.entries()) {
+    broadcastSse("requeued", { recipient: rec, ids: recIds }, rec);
+    notifyWaiters(rec);
+  }
+  return requeued;
 }
 
 function handleClaim(body) {
@@ -634,6 +767,12 @@ function handleEvents(req, res, url) {
     }
   }
 
+  // Emit exact ground-truth unread stored counts AFTER any replay so local
+  // push-hint watchers establish an exact dirty map on every connect/reconnect.
+  writeSse(res, "unread_snapshot", {
+    mailboxes: unreadStoredSnapshot(mailboxSet),
+  });
+
   const client = {
     res,
     mailboxes: mailboxSet,
@@ -705,6 +844,11 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 200, handleSend(body));
       }
 
+      if (req.method === "POST" && pathname === "/api/drain") {
+        const body = await readJsonBody(req);
+        return sendJson(res, 200, handleDrain(body));
+      }
+
       if (req.method === "POST" && pathname === "/api/ack") {
         const body = await readJsonBody(req);
         return sendJson(res, 200, handleAck(body));
@@ -765,11 +909,23 @@ const server = http.createServer(async (req, res) => {
           const upd = db.prepare(
             `UPDATE messages SET state = CASE WHEN state = 'acked' THEN 'acked' ELSE 'read' END, read_at = COALESCE(read_at, ?) WHERE id = ?`,
           );
+          const changedIds = [];
+          const recipients = [];
           for (const r of rows) {
             if (r.state === "stored" || r.state === "handed_over") {
               upd.run(ts, r.id);
               r.state = "read";
+              changedIds.push(r.id);
+              recipients.push(r.recipient);
             }
+          }
+          if (changedIds.length) {
+            broadcastSse("ack", {
+              ids: changedIds,
+              state: "read",
+              as: null,
+              remaining_stored: remainingStoredMap(recipients),
+            });
           }
         }
         return sendJson(res, 200, { messages: rows });
@@ -897,11 +1053,15 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+const reapTimer = setInterval(reapStaleHandedOver, REAP_INTERVAL_MS);
+reapTimer.unref();
+
 server.listen(PORT, HOST, () => {
   console.log(`msgbusd listening on http://${HOST}:${PORT} (data=${DATA_DIR})`);
 });
 
 function shutdown() {
+  clearInterval(reapTimer);
   for (const c of sseClients) {
     clearInterval(c.timer);
     try {
