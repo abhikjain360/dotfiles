@@ -1,0 +1,865 @@
+#!/usr/bin/env node
+/**
+ * msgbusd — Personal always-on message hub, SSE push router & web UI.
+ *
+ * Zero external dependencies (Node 24 built-in `node:sqlite`, `node:http`,
+ * `node:net`, `node:crypto`). Designed to bind strictly to 127.0.0.1 (+ a
+ * 0600 local Unix socket) behind `tailscale serve` (private HTTPS inside your
+ * tailnet) with mandatory Bearer token authentication on all /api/* routes.
+ */
+
+import { DatabaseSync } from "node:sqlite";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+const DATA_DIR = path.resolve(
+  process.env.MSGBUS_DATA_DIR ||
+    path.join(
+      process.env.XDG_STATE_HOME || path.join(os.homedir(), ".local", "state"),
+      "msgbus",
+    ),
+);
+const HOST = process.env.MSGBUS_HOST || "127.0.0.1";
+const PORT = Number(process.env.MSGBUS_PORT || "7780");
+const TOKEN_PATH = path.join(DATA_DIR, "token");
+const DB_PATH = path.join(DATA_DIR, "msgbus.sqlite");
+const UI_PATH = process.env.MSGBUS_UI_PATH || path.join(__dirname, "ui.html");
+const MAX_BODY_BYTES = 256 * 1024;
+const SSE_KEEPALIVE_MS = 25_000;
+const STARTED_AT = Date.now();
+
+const NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9:._-]{0,63}$/;
+const PRIORITIES = new Set(["silent", "normal", "ping", "ring"]);
+
+fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
+try {
+  fs.chmodSync(DATA_DIR, 0o700);
+} catch {}
+
+function loadOrCreateToken() {
+  if (process.env.MSGBUS_TOKEN) return process.env.MSGBUS_TOKEN.trim();
+  if (fs.existsSync(TOKEN_PATH)) {
+    const existing = fs.readFileSync(TOKEN_PATH, "utf8").trim();
+    if (existing.length >= 16) return existing;
+  }
+  const token = crypto.randomBytes(32).toString("hex");
+  const fd = fs.openSync(TOKEN_PATH, "w", 0o600);
+  try {
+    fs.writeSync(fd, token + "\n", null, "utf8");
+  } finally {
+    fs.closeSync(fd);
+  }
+  fs.chmodSync(TOKEN_PATH, 0o600);
+  return token;
+}
+
+const API_TOKEN = loadOrCreateToken();
+const API_TOKEN_BUF = Buffer.from(API_TOKEN, "utf8");
+
+function checkAuth(req) {
+  const header = req.headers["authorization"] || "";
+  if (typeof header !== "string" || !header.startsWith("Bearer ")) return false;
+  const candidate = Buffer.from(header.slice(7).trim(), "utf8");
+  if (candidate.length !== API_TOKEN_BUF.length) return false;
+  return crypto.timingSafeEqual(candidate, API_TOKEN_BUF);
+}
+
+function nowIso() {
+  return new Date().toISOString();
+}
+
+function assertName(val, label) {
+  if (typeof val !== "string" || !NAME_RE.test(val)) {
+    throw httpError(400, `invalid ${label}: must match ${NAME_RE}`);
+  }
+  return val;
+}
+
+function httpError(status, message) {
+  const err = new Error(message);
+  err.status = status;
+  return err;
+}
+
+function openDb() {
+  const db = new DatabaseSync(DB_PATH);
+  db.exec(`
+    PRAGMA journal_mode = WAL;
+    PRAGMA synchronous = FULL;
+    PRAGMA foreign_keys = ON;
+    PRAGMA busy_timeout = 5000;
+
+    CREATE TABLE IF NOT EXISTS messages (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      idempotency_key TEXT UNIQUE,
+      sender TEXT NOT NULL,
+      recipient TEXT NOT NULL,
+      priority TEXT NOT NULL DEFAULT 'normal'
+        CHECK (priority IN ('silent', 'normal', 'ping', 'ring')),
+      title TEXT NOT NULL DEFAULT '',
+      body TEXT NOT NULL,
+      reply_to INTEGER,
+      state TEXT NOT NULL DEFAULT 'stored'
+        CHECK (state IN ('stored', 'handed_over', 'read', 'acked')),
+      claimed_by TEXT,
+      created_at TEXT NOT NULL,
+      handed_over_at TEXT,
+      read_at TEXT,
+      acked_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_messages_recipient_state
+      ON messages (recipient, state, id);
+    CREATE INDEX IF NOT EXISTS idx_messages_created
+      ON messages (id DESC);
+
+    CREATE TABLE IF NOT EXISTS posts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      idempotency_key TEXT UNIQUE,
+      channel TEXT NOT NULL,
+      sender TEXT NOT NULL,
+      body TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_posts_channel_id
+      ON posts (channel, id);
+
+    CREATE TABLE IF NOT EXISTS notes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      title TEXT NOT NULL,
+      author TEXT NOT NULL DEFAULT 'human',
+      tag TEXT NOT NULL DEFAULT 'note',
+      body TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(
+      title, body, tag, author,
+      content='notes', content_rowid='id'
+    );
+    CREATE TRIGGER IF NOT EXISTS notes_ai AFTER INSERT ON notes BEGIN
+      INSERT INTO notes_fts(rowid, title, body, tag, author)
+      VALUES (new.id, new.title, new.body, new.tag, new.author);
+    END;
+    CREATE TRIGGER IF NOT EXISTS notes_au AFTER UPDATE ON notes BEGIN
+      INSERT INTO notes_fts(notes_fts, rowid, title, body, tag, author)
+      VALUES ('delete', old.id, old.title, old.body, old.tag, old.author);
+      INSERT INTO notes_fts(rowid, title, body, tag, author)
+      VALUES (new.id, new.title, new.body, new.tag, new.author);
+    END;
+    CREATE TRIGGER IF NOT EXISTS notes_ad AFTER DELETE ON notes BEGIN
+      INSERT INTO notes_fts(notes_fts, rowid, title, body, tag, author)
+      VALUES ('delete', old.id, old.title, old.body, old.tag, old.author);
+    END;
+
+    CREATE TABLE IF NOT EXISTS cursors (
+      reader TEXT NOT NULL,
+      channel TEXT NOT NULL,
+      last_post_id INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (reader, channel)
+    );
+  `);
+  // Any handed_over messages left behind by a previous process crash return to stored.
+  db.exec(
+    `UPDATE messages SET state = 'stored', handed_over_at = NULL WHERE state = 'handed_over'`,
+  );
+  return db;
+}
+
+const db = openDb();
+
+// Active SSE clients: { res, mailboxes: Set<string> | null (null == all), timer }
+const sseClients = new Set();
+
+// Active long-poll waiters: Set<{ res, mailboxes: Set<string>, asName: string|null, timer, done: bool }>
+const waiters = new Set();
+
+function sendJson(res, status, obj) {
+  if (res.writableEnded) return;
+  const payload = JSON.stringify(obj) + "\n";
+  res.writeHead(status, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Content-Length": Buffer.byteLength(payload),
+    "Cache-Control": "no-store",
+  });
+  res.end(payload);
+}
+
+function writeSse(res, event, data, id = null) {
+  if (res.writableEnded || res.destroyed) return;
+  let chunk = "";
+  if (id !== null && id !== undefined) chunk += `id: ${id}\n`;
+  if (event) chunk += `event: ${event}\n`;
+  chunk += `data: ${JSON.stringify(data)}\n\n`;
+  res.write(chunk);
+}
+
+function broadcastSse(event, payload, recipient = null, eventId = null) {
+  for (const client of sseClients) {
+    if (
+      client.mailboxes === null ||
+      (recipient !== null && client.mailboxes.has(recipient))
+    ) {
+      writeSse(client.res, event, payload, eventId);
+    }
+  }
+}
+
+function readJsonBody(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    req.on("data", (c) => {
+      total += c.length;
+      if (total > MAX_BODY_BYTES) {
+        reject(httpError(413, "request body too large"));
+        req.destroy();
+        return;
+      }
+      chunks.push(c);
+    });
+    req.on("end", () => {
+      if (total === 0) return resolve({});
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+      } catch {
+        reject(httpError(400, "invalid JSON body"));
+      }
+    });
+    req.on("error", (err) => reject(err));
+  });
+}
+
+function fetchStoredForWaiter(mailboxList, confirmLater) {
+  if (!mailboxList.length) return [];
+  const placeholders = mailboxList.map(() => "?").join(",");
+  const rows = db
+    .prepare(
+      `SELECT id, sender, recipient, priority, title, body, reply_to, state, claimed_by, created_at
+       FROM messages
+       WHERE recipient IN (${placeholders}) AND state = 'stored'
+       ORDER BY id ASC
+       LIMIT 50`,
+    )
+    .all(...mailboxList);
+  if (!rows.length) return [];
+  const ts = nowIso();
+  if (confirmLater) {
+    const upd = db.prepare(
+      `UPDATE messages SET state = 'handed_over', handed_over_at = ? WHERE id = ? AND state = 'stored'`,
+    );
+    for (const r of rows) upd.run(ts, r.id);
+    return rows.map((r) => ({ ...r, state: "handed_over" }));
+  } else {
+    const upd = db.prepare(
+      `UPDATE messages SET state = 'read', read_at = ? WHERE id = ? AND state = 'stored'`,
+    );
+    for (const r of rows) upd.run(ts, r.id);
+    return rows.map((r) => ({ ...r, state: "read" }));
+  }
+}
+
+function notifyWaiters(recipient) {
+  for (const w of Array.from(waiters)) {
+    if (w.done || !w.mailboxes.has(recipient)) continue;
+    const rows = fetchStoredForWaiter([...w.mailboxes], w.confirmLater);
+    if (!rows.length) continue;
+    w.done = true;
+    clearTimeout(w.timer);
+    waiters.delete(w);
+    sendJson(w.res, 200, { messages: rows });
+  }
+}
+
+function handleSend(body) {
+  const from = assertName(body.from, "from");
+  const to = assertName(body.to, "to");
+  const text = typeof body.body === "string" ? body.body.trim() : "";
+  if (!text) throw httpError(400, "body must be non-empty");
+  const title = typeof body.title === "string" ? body.title.trim().slice(0, 200) : "";
+  const priority = body.priority ? String(body.priority).trim().toLowerCase() : "normal";
+  if (!PRIORITIES.has(priority)) {
+    throw httpError(400, `invalid priority: ${priority}`);
+  }
+  const replyTo =
+    body.reply_to !== undefined && body.reply_to !== null
+      ? Number(body.reply_to)
+      : null;
+  if (replyTo !== null && (!Number.isInteger(replyTo) || replyTo <= 0)) {
+    throw httpError(400, "reply_to must be a positive integer");
+  }
+  const key =
+    typeof body.key === "string" && body.key.trim()
+      ? body.key.trim().slice(0, 128)
+      : null;
+
+  if (key) {
+    const existing = db
+      .prepare(`SELECT * FROM messages WHERE idempotency_key = ?`)
+      .get(key);
+    if (existing) {
+      return { duplicate: true, message: existing };
+    }
+  }
+
+  const ts = nowIso();
+  const r = db
+    .prepare(
+      `INSERT INTO messages (idempotency_key, sender, recipient, priority, title, body, reply_to, state, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'stored', ?)`,
+    )
+    .run(key, from, to, priority, title, text, replyTo, ts);
+
+  const msg = db
+    .prepare(
+      `SELECT id, sender, recipient, priority, title, body, reply_to, state, claimed_by, created_at
+       FROM messages WHERE id = ?`,
+    )
+    .get(Number(r.lastInsertRowid));
+
+  setImmediate(() => {
+    broadcastSse("message", msg, msg.recipient, msg.id);
+    notifyWaiters(msg.recipient);
+  });
+
+  return { duplicate: false, message: msg };
+}
+
+function handleAck(body) {
+  const ids = Array.isArray(body.ids)
+    ? body.ids.map(Number).filter((n) => Number.isInteger(n) && n > 0)
+    : [];
+  if (!ids.length) throw httpError(400, "ids must be a non-empty array of integers");
+  const targetState = body.state === "acked" ? "acked" : "read";
+  const ts = nowIso();
+  const stmt =
+    targetState === "acked"
+      ? db.prepare(
+          `UPDATE messages SET state = 'acked', read_at = COALESCE(read_at, ?), acked_at = ? WHERE id = ?`,
+        )
+      : db.prepare(
+          `UPDATE messages SET state = CASE WHEN state = 'acked' THEN 'acked' ELSE 'read' END, read_at = COALESCE(read_at, ?) WHERE id = ?`,
+        );
+
+  let updated = 0;
+  for (const id of ids) {
+    const info =
+      targetState === "acked" ? stmt.run(ts, ts, id) : stmt.run(ts, id);
+    updated += Number(info.changes || 0);
+  }
+  broadcastSse("ack", { ids, state: targetState, as: body.as || null });
+  return { updated, ids, state: targetState };
+}
+
+function handleRequeue(body) {
+  const ids = Array.isArray(body.ids)
+    ? body.ids.map(Number).filter((n) => Number.isInteger(n) && n > 0)
+    : [];
+  if (!ids.length) throw httpError(400, "ids required");
+  const stmt = db.prepare(
+    `UPDATE messages SET state = 'stored', handed_over_at = NULL WHERE id = ? AND state = 'handed_over'`,
+  );
+  let requeued = 0;
+  const recipients = new Set();
+  const lookup = db.prepare(`SELECT recipient FROM messages WHERE id = ?`);
+  for (const id of ids) {
+    const info = stmt.run(id);
+    if (info.changes) {
+      requeued += Number(info.changes);
+      const row = lookup.get(id);
+      if (row) recipients.add(row.recipient);
+    }
+  }
+  for (const rec of recipients) setImmediate(() => notifyWaiters(rec));
+  return { requeued };
+}
+
+function handleClaim(body) {
+  const id = Number(body.id);
+  if (!Number.isInteger(id) || id <= 0) throw httpError(400, "invalid id");
+  const asName = assertName(body.as, "as");
+  const info = db
+    .prepare(
+      `UPDATE messages SET claimed_by = ? WHERE id = ? AND (claimed_by IS NULL OR claimed_by = ?)`,
+    )
+    .run(asName, id, asName);
+  const row = db
+    .prepare(`SELECT id, claimed_by FROM messages WHERE id = ?`)
+    .get(id);
+  if (!row) throw httpError(404, `message ${id} not found`);
+  return {
+    claimed: info.changes > 0 && row.claimed_by === asName,
+    id,
+    claimed_by: row.claimed_by,
+  };
+}
+
+function handlePost(body) {
+  const channel = assertName(body.channel || "general", "channel");
+  const from = assertName(body.from, "from");
+  const text = typeof body.body === "string" ? body.body.trim() : "";
+  if (!text) throw httpError(400, "body must be non-empty");
+  const key =
+    typeof body.key === "string" && body.key.trim()
+      ? body.key.trim().slice(0, 128)
+      : null;
+  if (key) {
+    const existing = db
+      .prepare(`SELECT * FROM posts WHERE idempotency_key = ?`)
+      .get(key);
+    if (existing) return { duplicate: true, post: existing };
+  }
+  const ts = nowIso();
+  const r = db
+    .prepare(
+      `INSERT INTO posts (idempotency_key, channel, sender, body, created_at)
+       VALUES (?, ?, ?, ?, ?)`,
+    )
+    .run(key, channel, from, text, ts);
+  const post = db
+    .prepare(`SELECT id, channel, sender, body, created_at FROM posts WHERE id = ?`)
+    .get(Number(r.lastInsertRowid));
+  broadcastSse("post", post, null);
+  return { duplicate: false, post };
+}
+
+function handleAddNote(body) {
+  const title = typeof body.title === "string" ? body.title.trim() : "";
+  const text = typeof body.body === "string" ? body.body.trim() : "";
+  if (!title || !text) throw httpError(400, "title and body are required");
+  const author = assertName(body.author || "human", "author");
+  const tag = assertName(body.tag || "note", "tag");
+  const ts = nowIso();
+  const r = db
+    .prepare(
+      `INSERT INTO notes (title, author, tag, body, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    )
+    .run(title.slice(0, 200), author, tag, text, ts, ts);
+  const note = db
+    .prepare(`SELECT * FROM notes WHERE id = ?`)
+    .get(Number(r.lastInsertRowid));
+  return { note };
+}
+
+function handleWait(req, res, url) {
+  const mailboxList = url.searchParams
+    .getAll("mailbox")
+    .map((m) => assertName(m, "mailbox"));
+  if (!mailboxList.length) {
+    throw httpError(400, "at least one ?mailbox= is required");
+  }
+  const asRaw = url.searchParams.get("as");
+  const asName = asRaw ? assertName(asRaw, "as") : null;
+  const confirmLater = url.searchParams.get("confirm_later") === "1";
+  const timeoutSec = Math.min(
+    Math.max(Number(url.searchParams.get("timeout") || "55") || 55, 5),
+    120,
+  );
+
+  // Supersede any existing waiter with the same listener name on overlapping mailboxes.
+  if (asName) {
+    for (const existing of Array.from(waiters)) {
+      if (existing.asName !== asName) continue;
+      const overlap = mailboxList.some((m) => existing.mailboxes.has(m));
+      if (overlap) {
+        existing.done = true;
+        clearTimeout(existing.timer);
+        waiters.delete(existing);
+        sendJson(existing.res, 409, { superseded: true });
+      }
+    }
+  }
+
+  // Immediate delivery if messages are already queued.
+  const immediate = fetchStoredForWaiter(mailboxList, confirmLater);
+  if (immediate.length) {
+    return sendJson(res, 200, { messages: immediate });
+  }
+
+  const entry = {
+    res,
+    mailboxes: new Set(mailboxList),
+    asName,
+    confirmLater,
+    done: false,
+    timer: null,
+  };
+  entry.timer = setTimeout(() => {
+    if (entry.done) return;
+    entry.done = true;
+    waiters.delete(entry);
+    if (!res.writableEnded) {
+      res.writeHead(204, { "Cache-Control": "no-store" });
+      res.end();
+    }
+  }, timeoutSec * 1000);
+
+  waiters.add(entry);
+  req.on("close", () => {
+    if (!entry.done) {
+      entry.done = true;
+      clearTimeout(entry.timer);
+      waiters.delete(entry);
+    }
+  });
+}
+
+function handleEvents(req, res, url) {
+  const mbs = url.searchParams.getAll("mailbox").filter(Boolean);
+  let mailboxSet = null;
+  if (mbs.length && !mbs.includes("*")) {
+    mailboxSet = new Set(mbs.map((m) => assertName(m, "mailbox")));
+  }
+
+  const lastIdRaw =
+    req.headers["last-event-id"] || url.searchParams.get("last_id") || "0";
+  const lastId = Number(lastIdRaw);
+
+  res.writeHead(200, {
+    "Content-Type": "text/event-stream; charset=utf-8",
+    "Cache-Control": "no-cache, no-transform",
+    Connection: "keep-alive",
+    "X-Accel-Buffering": "no",
+  });
+  res.write(`retry: 3000\n`);
+  writeSse(res, "connected", {
+    ts: nowIso(),
+    mailboxes: mailboxSet ? [...mailboxSet] : ["*"],
+  });
+
+  // Replay missed messages after Last-Event-ID on reconnect.
+  if (Number.isInteger(lastId) && lastId > 0) {
+    let missed;
+    if (mailboxSet) {
+      const list = [...mailboxSet];
+      const ph = list.map(() => "?").join(",");
+      missed = db
+        .prepare(
+          `SELECT id, sender, recipient, priority, title, body, reply_to, state, claimed_by, created_at
+           FROM messages
+           WHERE id > ? AND recipient IN (${ph})
+           ORDER BY id ASC LIMIT 100`,
+        )
+        .all(lastId, ...list);
+    } else {
+      missed = db
+        .prepare(
+          `SELECT id, sender, recipient, priority, title, body, reply_to, state, claimed_by, created_at
+           FROM messages WHERE id > ? ORDER BY id ASC LIMIT 100`,
+        )
+        .all(lastId);
+    }
+    for (const m of missed) {
+      writeSse(res, "message", m, m.id);
+    }
+  }
+
+  const client = {
+    res,
+    mailboxes: mailboxSet,
+    timer: setInterval(() => {
+      if (!res.writableEnded && !res.destroyed) {
+        res.write(`: keepalive ${Date.now()}\n\n`);
+      }
+    }, SSE_KEEPALIVE_MS),
+  };
+  sseClients.add(client);
+
+  req.on("close", () => {
+    clearInterval(client.timer);
+    sseClients.delete(client);
+  });
+}
+
+function loadUiHtml() {
+  try {
+    return fs.readFileSync(UI_PATH, "utf8");
+  } catch {
+    return "<!doctype html><title>msgbus</title><p>UI missing</p>";
+  }
+}
+
+const server = http.createServer(async (req, res) => {
+  try {
+    const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
+    const pathname = url.pathname;
+
+    if (req.method === "GET" && (pathname === "/" || pathname === "/index.html")) {
+      const html = loadUiHtml();
+      res.writeHead(200, {
+        "Content-Type": "text/html; charset=utf-8",
+        "Cache-Control": "no-store",
+        "X-Frame-Options": "DENY",
+        "X-Content-Type-Options": "nosniff",
+      });
+      res.end(html);
+      return;
+    }
+
+    if (req.method === "GET" && pathname === "/health") {
+      return sendJson(res, 200, {
+        ok: true,
+        uptime_s: Math.floor((Date.now() - STARTED_AT) / 1000),
+        sse_clients: sseClients.size,
+        waiters: waiters.size,
+      });
+    }
+
+    if (pathname.startsWith("/api/")) {
+      if (!checkAuth(req)) {
+        return sendJson(res, 401, { error: "unauthorized" });
+      }
+
+      if (req.method === "GET" && pathname === "/api/events") {
+        return handleEvents(req, res, url);
+      }
+      if (req.method === "GET" && pathname === "/api/wait") {
+        return handleWait(req, res, url);
+      }
+
+      if (req.method === "POST" && pathname === "/api/send") {
+        const body = await readJsonBody(req);
+        return sendJson(res, 200, handleSend(body));
+      }
+
+      if (req.method === "POST" && pathname === "/api/ack") {
+        const body = await readJsonBody(req);
+        return sendJson(res, 200, handleAck(body));
+      }
+
+      if (req.method === "POST" && pathname === "/api/requeue") {
+        const body = await readJsonBody(req);
+        return sendJson(res, 200, handleRequeue(body));
+      }
+
+      if (req.method === "POST" && pathname === "/api/claim") {
+        const body = await readJsonBody(req);
+        return sendJson(res, 200, handleClaim(body));
+      }
+
+      if (req.method === "GET" && pathname === "/api/mailboxes") {
+        const rows = db
+          .prepare(
+            `SELECT
+               recipient AS mailbox,
+               COUNT(*) AS total,
+               SUM(CASE WHEN state IN ('stored', 'handed_over') THEN 1 ELSE 0 END) AS unread,
+               MAX(id) AS last_id,
+               MAX(created_at) AS last_at
+             FROM messages
+             GROUP BY recipient
+             ORDER BY last_id DESC`,
+          )
+          .all();
+        return sendJson(res, 200, { mailboxes: rows });
+      }
+
+      if (req.method === "GET" && pathname === "/api/inbox") {
+        const mailbox = url.searchParams.get("mailbox") || "*";
+        const unread = url.searchParams.get("unread") === "1";
+        const markRead = url.searchParams.get("mark_read") === "1";
+        const limit = Math.min(
+          Math.max(Number(url.searchParams.get("limit") || "50") || 50, 1),
+          200,
+        );
+        let rows;
+        if (mailbox === "*") {
+          rows = unread
+            ? db
+                .prepare(
+                  `SELECT * FROM messages WHERE state IN ('stored','handed_over') ORDER BY id DESC LIMIT ?`,
+                )
+                .all(limit)
+                .reverse()
+            : db
+                .prepare(`SELECT * FROM messages ORDER BY id DESC LIMIT ?`)
+                .all(limit)
+                .reverse();
+        } else {
+          assertName(mailbox, "mailbox");
+          rows = unread
+            ? db
+                .prepare(
+                  `SELECT * FROM messages WHERE recipient = ? AND state IN ('stored','handed_over') ORDER BY id ASC LIMIT ?`,
+                )
+                .all(mailbox, limit)
+            : db
+                .prepare(
+                  `SELECT * FROM messages WHERE recipient = ? ORDER BY id DESC LIMIT ?`,
+                )
+                .all(mailbox, limit)
+                .reverse();
+        }
+        if (markRead && rows.length) {
+          const ts = nowIso();
+          const upd = db.prepare(
+            `UPDATE messages SET state = CASE WHEN state = 'acked' THEN 'acked' ELSE 'read' END, read_at = COALESCE(read_at, ?) WHERE id = ?`,
+          );
+          for (const r of rows) {
+            if (r.state === "stored" || r.state === "handed_over") {
+              upd.run(ts, r.id);
+              r.state = "read";
+            }
+          }
+        }
+        return sendJson(res, 200, { messages: rows });
+      }
+
+      if (req.method === "GET" && pathname.startsWith("/api/message/")) {
+        const id = Number(pathname.slice("/api/message/".length));
+        if (!Number.isInteger(id) || id <= 0) throw httpError(400, "invalid id");
+        const row = db.prepare(`SELECT * FROM messages WHERE id = ?`).get(id);
+        if (!row) throw httpError(404, "not found");
+        return sendJson(res, 200, { message: row });
+      }
+
+      if (req.method === "POST" && pathname === "/api/post") {
+        const body = await readJsonBody(req);
+        return sendJson(res, 200, handlePost(body));
+      }
+
+      if (req.method === "GET" && pathname === "/api/channels") {
+        const rows = db
+          .prepare(
+            `SELECT channel, COUNT(*) AS total, MAX(id) AS last_id, MAX(created_at) AS last_at
+             FROM posts GROUP BY channel ORDER BY last_id DESC`,
+          )
+          .all();
+        return sendJson(res, 200, { channels: rows });
+      }
+
+      if (req.method === "GET" && pathname === "/api/feed") {
+        const channel = assertName(url.searchParams.get("channel") || "general", "channel");
+        const since = Number(url.searchParams.get("since") || "0") || 0;
+        const limit = Math.min(
+          Math.max(Number(url.searchParams.get("limit") || "50") || 50, 1),
+          200,
+        );
+        const rows =
+          since > 0
+            ? db
+                .prepare(
+                  `SELECT * FROM posts WHERE channel = ? AND id > ? ORDER BY id ASC LIMIT ?`,
+                )
+                .all(channel, since, limit)
+            : db
+                .prepare(
+                  `SELECT * FROM posts WHERE channel = ? ORDER BY id DESC LIMIT ?`,
+                )
+                .all(channel, limit)
+                .reverse();
+        return sendJson(res, 200, { posts: rows });
+      }
+
+      if (req.method === "POST" && pathname === "/api/note") {
+        const body = await readJsonBody(req);
+        return sendJson(res, 200, handleAddNote(body));
+      }
+
+      if (req.method === "GET" && pathname === "/api/notes") {
+        const q = (url.searchParams.get("q") || "").trim();
+        const tag = (url.searchParams.get("tag") || "").trim();
+        const limit = Math.min(
+          Math.max(Number(url.searchParams.get("limit") || "30") || 30, 1),
+          100,
+        );
+        let rows;
+        if (q) {
+          // Wrap tokens in double quotes to prevent FTS5 syntax errors on punctuation.
+          const safeQ = q
+            .split(/\s+/)
+            .filter(Boolean)
+            .map((t) => `"${t.replace(/"/g, '""')}"`)
+            .join(" ");
+          rows = tag
+            ? db
+                .prepare(
+                  `SELECT n.* FROM notes n JOIN notes_fts f ON n.id = f.rowid
+                   WHERE notes_fts MATCH ? AND n.tag = ? ORDER BY n.id DESC LIMIT ?`,
+                )
+                .all(safeQ, assertName(tag, "tag"), limit)
+            : db
+                .prepare(
+                  `SELECT n.* FROM notes n JOIN notes_fts f ON n.id = f.rowid
+                   WHERE notes_fts MATCH ? ORDER BY n.id DESC LIMIT ?`,
+                )
+                .all(safeQ, limit);
+        } else if (tag) {
+          rows = db
+            .prepare(`SELECT * FROM notes WHERE tag = ? ORDER BY id DESC LIMIT ?`)
+            .all(assertName(tag, "tag"), limit);
+        } else {
+          rows = db
+            .prepare(`SELECT * FROM notes ORDER BY id DESC LIMIT ?`)
+            .all(limit);
+        }
+        return sendJson(res, 200, { notes: rows });
+      }
+
+      if (req.method === "GET" && pathname === "/api/status") {
+        const unread = db
+          .prepare(
+            `SELECT COUNT(*) AS n FROM messages WHERE state IN ('stored','handed_over')`,
+          )
+          .get().n;
+        const total = db.prepare(`SELECT COUNT(*) AS n FROM messages`).get().n;
+        const posts = db.prepare(`SELECT COUNT(*) AS n FROM posts`).get().n;
+        const notes = db.prepare(`SELECT COUNT(*) AS n FROM notes`).get().n;
+        return sendJson(res, 200, {
+          ok: true,
+          uptime_s: Math.floor((Date.now() - STARTED_AT) / 1000),
+          unread_messages: unread,
+          total_messages: total,
+          total_posts: posts,
+          total_notes: notes,
+          sse_clients: sseClients.size,
+          waiters: waiters.size,
+        });
+      }
+
+      return sendJson(res, 404, { error: "not found" });
+    }
+
+    sendJson(res, 404, { error: "not found" });
+  } catch (err) {
+    const status = err && Number.isInteger(err.status) ? err.status : 500;
+    sendJson(res, status, { error: err?.message || "internal error" });
+  }
+});
+
+server.listen(PORT, HOST, () => {
+  console.log(`msgbusd listening on http://${HOST}:${PORT} (data=${DATA_DIR})`);
+});
+
+function shutdown() {
+  for (const c of sseClients) {
+    clearInterval(c.timer);
+    try {
+      c.res.end();
+    } catch {}
+  }
+  for (const w of waiters) {
+    clearTimeout(w.timer);
+    try {
+      w.res.end();
+    } catch {}
+  }
+  server.close(() => {
+    try {
+      db.close();
+    } catch {}
+    process.exit(0);
+  });
+  setTimeout(() => process.exit(0), 2000).unref();
+}
+
+process.on("SIGTERM", shutdown);
+process.on("SIGINT", shutdown);

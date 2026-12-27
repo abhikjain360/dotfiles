@@ -710,12 +710,29 @@ def cmd_start(args: argparse.Namespace) -> int:
         )
 
     env = build_job_env(args.env or [])
+    exec_cmd = list(cmd)
+    if args.notify:
+        # Wrap command in-process via `_notify` so systemd/launchd/pgid all
+        # emit a msgbus notification with exit code, duration, and tail logs.
+        notify_prio = args.notify_priority or "auto"
+        exec_cmd = [
+            sys.executable,
+            os.path.abspath(__file__),
+            "_notify",
+            name,
+            args.notify,
+            notify_prio,
+            str(job_paths(name)["log"]),
+            "--",
+            *cmd,
+        ]
+
     if backend == "systemd":
-        extra = systemd_start(name, cmd, cwd, env, args.mem, args.swap)
+        extra = systemd_start(name, exec_cmd, cwd, env, args.mem, args.swap)
     elif backend == "launchd":
-        extra = launchd_start(name, cmd, cwd, env)
+        extra = launchd_start(name, exec_cmd, cwd, env)
     elif backend == "pgid":
-        extra = pgid_start(name, cmd, cwd, env)
+        extra = pgid_start(name, exec_cmd, cwd, env)
     else:
         raise SystemExit(f"bgjob: unknown backend {backend!r}")
 
@@ -728,6 +745,8 @@ def cmd_start(args: argparse.Namespace) -> int:
         "extra_env": list(args.env or []),
         "mem": args.mem,
         "swap": args.swap,
+        "notify": args.notify,
+        "notify_priority": args.notify_priority,
         "log": str(paths["log"]),
         "started_at": time.time(),
         **extra,
@@ -931,8 +950,76 @@ def cmd_restart(args: argparse.Namespace) -> int:
         wait_port=args.wait_port,
         timeout=args.timeout,
         backend=meta.get("backend", "auto"),
+        notify=meta.get("notify"),
+        notify_priority=meta.get("notify_priority"),
     )
     return cmd_start(ns)
+
+
+def cmd_internal_notify(args: argparse.Namespace) -> int:
+    cmd = list(args.command)
+    if cmd and cmd[0] == "--":
+        cmd = cmd[1:]
+    if not cmd:
+        return 1
+    t0 = time.monotonic()
+    child: Optional[subprocess.Popen] = None
+
+    def _fwd(signum: int, _frame: Any) -> None:
+        if child is not None and child.poll() is None:
+            try:
+                child.send_signal(signum)
+            except OSError:
+                pass
+
+    signal.signal(signal.SIGTERM, _fwd)
+    signal.signal(signal.SIGINT, _fwd)
+
+    try:
+        child = subprocess.Popen(cmd)
+        rc = child.wait()
+    except FileNotFoundError:
+        sys.stderr.write(f"bgjob: command not found: {cmd[0]}\n")
+        rc = 127
+    except Exception as exc:
+        sys.stderr.write(f"bgjob: failed to exec {cmd[0]}: {exc}\n")
+        rc = 126
+
+    elapsed = int(time.monotonic() - t0)
+    prio = args.priority
+    if prio == "auto":
+        prio = "ping" if rc != 0 else "normal"
+    outcome = "finished" if rc == 0 else f"failed (exit {rc})"
+    title = f"bgjob {args.name}: {outcome}"
+    tail = read_tail(Path(args.log_path), 15)
+    body = f"Command: {shlex.join(cmd)}\nExit: {rc} ({elapsed}s)"
+    if tail:
+        body += f"\n\n--- tail ---\n{tail}"
+
+    msgbus_bin = shutil.which("msgbus")
+    if msgbus_bin:
+        try:
+            subprocess.run(
+                [
+                    msgbus_bin,
+                    "send",
+                    "--to",
+                    args.mailbox,
+                    "--from",
+                    "bgjob",
+                    "--priority",
+                    prio,
+                    "--title",
+                    title,
+                ],
+                input=body,
+                text=True,
+                timeout=10,
+                capture_output=True,
+            )
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return rc
 
 
 def cmd_wait(args: argparse.Namespace) -> int:
@@ -1014,6 +1101,15 @@ def build_parser() -> argparse.ArgumentParser:
         "--backend", choices=("auto", "systemd", "launchd", "pgid"),
         default="auto", help="Force supervisor backend (default: auto)",
     )
+    sp.add_argument(
+        "--notify", default=None,
+        help="Send a msgbus message to MAILBOX when the job exits",
+    )
+    sp.add_argument(
+        "--notify-priority", choices=("silent", "normal", "ping", "ring"),
+        default=None,
+        help="Priority for --notify (default: normal on exit 0, ping on failure)",
+    )
     sp.add_argument("command", nargs="*", help="Command (pass after `--`)")
     sp.set_defaults(func=cmd_start)
 
@@ -1051,6 +1147,14 @@ def build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser("clean", help="Remove stopped/exited job metadata and logs")
     sp.set_defaults(func=cmd_clean)
 
+    sp = sub.add_parser("_notify", help=argparse.SUPPRESS)
+    sp.add_argument("name")
+    sp.add_argument("mailbox")
+    sp.add_argument("priority")
+    sp.add_argument("log_path")
+    sp.add_argument("command", nargs="*")
+    sp.set_defaults(func=cmd_internal_notify)
+
     return p
 
 
@@ -1059,7 +1163,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     # Split `start ... -- <cmd...>` cleanly before argparse so target command
     # flags (e.g. `-h`, `--cwd`, `-f`) never collide with bgjob options.
     trailing_cmd: Optional[List[str]] = None
-    if raw and raw[0] == "start" and "--" in raw:
+    if raw and raw[0] in ("start", "_notify") and "--" in raw:
         idx = raw.index("--")
         trailing_cmd = raw[idx + 1:]
         raw = raw[:idx]

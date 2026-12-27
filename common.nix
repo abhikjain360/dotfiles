@@ -140,6 +140,7 @@ in
         htop
         jq
         lazyjj
+        (pkgs.callPackage ./pkgs/msgbus/msgbus.nix { }).cli
         neovim
         nixfmt
         nodejs_24
