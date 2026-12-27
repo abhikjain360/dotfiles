@@ -175,11 +175,77 @@ function openDb() {
 
 const db = openDb();
 
-// Active SSE clients: { res, mailboxes: Set<string> | null (null == all), timer }
+// Active SSE clients: { res, mailboxes: Set<string> | null (null == all), asName: string, timer }
 const sseClients = new Set();
 
 // Active long-poll waiters: Set<{ res, mailboxes: Set<string>, asName: string|null, timer, done: bool }>
 const waiters = new Set();
+
+function broadcastPresence() {
+  broadcastSse("presence", { mailboxes: buildMailboxSummary() }, null);
+}
+
+function collectLiveListeners() {
+  const map = new Map();
+  const add = (mb, label) => {
+    if (!map.has(mb)) map.set(mb, []);
+    map.get(mb).push(label);
+  };
+  for (const w of waiters) {
+    if (w.done) continue;
+    const label = w.asName ? `${w.asName} (wait)` : "wait";
+    for (const mb of w.mailboxes) add(mb, label);
+  }
+  for (const c of sseClients) {
+    if (c.mailboxes === null) continue;
+    const label = c.asName ? `${c.asName} (sse)` : "sse";
+    for (const mb of c.mailboxes) add(mb, label);
+  }
+  return map;
+}
+
+function buildMailboxSummary() {
+  const rows = db
+    .prepare(
+      `SELECT
+         recipient AS mailbox,
+         COUNT(*) AS total,
+         SUM(CASE WHEN state IN ('stored', 'handed_over') THEN 1 ELSE 0 END) AS unread,
+         MAX(id) AS last_id,
+         MAX(created_at) AS last_at
+       FROM messages
+       GROUP BY recipient
+       ORDER BY last_id DESC`,
+    )
+    .all();
+
+  const live = collectLiveListeners();
+  const byName = new Map();
+  for (const r of rows) {
+    const listeners = live.get(r.mailbox) || [];
+    byName.set(r.mailbox, {
+      ...r,
+      live: listeners.length,
+      listeners,
+    });
+  }
+  for (const [mb, listeners] of live.entries()) {
+    if (!byName.has(mb)) {
+      byName.set(mb, {
+        mailbox: mb,
+        total: 0,
+        unread: 0,
+        last_id: 0,
+        last_at: "",
+        live: listeners.length,
+        listeners,
+      });
+    }
+  }
+  return [...byName.values()].sort(
+    (a, b) => (b.live > 0 ? 1 : 0) - (a.live > 0 ? 1 : 0) || b.last_id - a.last_id,
+  );
+}
 
 function sendJson(res, status, obj) {
   if (res.writableEnded) return;
@@ -275,6 +341,7 @@ function notifyWaiters(recipient) {
     clearTimeout(w.timer);
     waiters.delete(w);
     sendJson(w.res, 200, { messages: rows });
+    setImmediate(broadcastPresence);
   }
 }
 
@@ -500,14 +567,17 @@ function handleWait(req, res, url) {
       res.writeHead(204, { "Cache-Control": "no-store" });
       res.end();
     }
+    setImmediate(broadcastPresence);
   }, timeoutSec * 1000);
 
   waiters.add(entry);
+  setImmediate(broadcastPresence);
   req.on("close", () => {
     if (!entry.done) {
       entry.done = true;
       clearTimeout(entry.timer);
       waiters.delete(entry);
+      setImmediate(broadcastPresence);
     }
   });
 }
@@ -518,6 +588,8 @@ function handleEvents(req, res, url) {
   if (mbs.length && !mbs.includes("*")) {
     mailboxSet = new Set(mbs.map((m) => assertName(m, "mailbox")));
   }
+  const asRaw = url.searchParams.get("as");
+  const asName = asRaw ? assertName(asRaw, "as") : "";
 
   const lastIdRaw =
     req.headers["last-event-id"] || url.searchParams.get("last_id") || "0";
@@ -565,6 +637,7 @@ function handleEvents(req, res, url) {
   const client = {
     res,
     mailboxes: mailboxSet,
+    asName,
     timer: setInterval(() => {
       if (!res.writableEnded && !res.destroyed) {
         res.write(`: keepalive ${Date.now()}\n\n`);
@@ -572,10 +645,12 @@ function handleEvents(req, res, url) {
     }, SSE_KEEPALIVE_MS),
   };
   sseClients.add(client);
+  if (mailboxSet) setImmediate(broadcastPresence);
 
   req.on("close", () => {
     clearInterval(client.timer);
     sseClients.delete(client);
+    if (mailboxSet) setImmediate(broadcastPresence);
   });
 }
 
@@ -646,20 +721,7 @@ const server = http.createServer(async (req, res) => {
       }
 
       if (req.method === "GET" && pathname === "/api/mailboxes") {
-        const rows = db
-          .prepare(
-            `SELECT
-               recipient AS mailbox,
-               COUNT(*) AS total,
-               SUM(CASE WHEN state IN ('stored', 'handed_over') THEN 1 ELSE 0 END) AS unread,
-               MAX(id) AS last_id,
-               MAX(created_at) AS last_at
-             FROM messages
-             GROUP BY recipient
-             ORDER BY last_id DESC`,
-          )
-          .all();
-        return sendJson(res, 200, { mailboxes: rows });
+        return sendJson(res, 200, { mailboxes: buildMailboxSummary() });
       }
 
       if (req.method === "GET" && pathname === "/api/inbox") {

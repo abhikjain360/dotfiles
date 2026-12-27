@@ -236,6 +236,29 @@ class MsgbusTests(unittest.TestCase):
         self.assertEqual(received[0]["priority"], "ring")
         self.assertEqual(received[1]["priority"], "ping")
 
+    def test_live_mailboxes_include_active_waiters(self) -> None:
+        w = subprocess.Popen(
+            [sys.executable, str(CLI), "wait", "--mailbox", "agy:fresh-live", "--as", "agent-1"],
+            env=self.cli_env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            time.sleep(0.35)
+            mbs = json.loads(self.cli("mailboxes", "--json").stdout)["mailboxes"]
+            rec = [m for m in mbs if m["mailbox"] == "agy:fresh-live"]
+            self.assertEqual(len(rec), 1)
+            self.assertEqual(rec[0]["live"], 1)
+            self.assertIn("agent-1 (wait)", rec[0]["listeners"])
+        finally:
+            w.terminate()
+            w.wait(timeout=4)
+            if w.stdout:
+                w.stdout.close()
+            if w.stderr:
+                w.stderr.close()
+
 
 if __name__ == "__main__":
     unittest.main()

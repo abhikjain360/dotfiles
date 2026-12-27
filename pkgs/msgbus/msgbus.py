@@ -280,10 +280,14 @@ def cmd_mailboxes(args: argparse.Namespace, cfg: Dict[str, Any], raw_argv: List[
     if not rows:
         print("no mailboxes yet")
         return 0
-    print(f"{'MAILBOX':<24} {'UNREAD':<8} {'TOTAL':<8} LAST")
+    print(f"{'MAILBOX':<24} {'LIVE':<22} {'UNREAD':<8} {'TOTAL':<8} LAST")
     for r in rows:
+        listeners = r.get("listeners") or []
+        live_s = ", ".join(listeners) if listeners else "-"
+        if len(live_s) > 20:
+            live_s = live_s[:17] + "..."
         print(
-            f"{r['mailbox']:<24} {r['unread']:<8} {r['total']:<8} {r.get('last_at', '')}"
+            f"{r['mailbox']:<24} {live_s:<22} {r['unread']:<8} {r['total']:<8} {r.get('last_at', '')}"
         )
     return 0
 

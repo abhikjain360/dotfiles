@@ -56,7 +56,9 @@
   .chip {
     background: var(--crust); border: 1px solid var(--surface0); color: var(--subtext);
     padding: 5px 10px; border-radius: 999px; font-size: 13px; cursor: pointer;
+    display: inline-flex; align-items: center; gap: 6px;
   }
+  .chip .live-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--green); box-shadow: 0 0 6px var(--green); flex-shrink: 0; }
   .chip.active { border-color: var(--mauve); color: var(--mauve); background: rgba(203,166,247,0.12); }
   .badge {
     display: inline-block; padding: 1px 6px; border-radius: 999px;
@@ -148,8 +150,9 @@
 
       <div class="card">
         <div class="row" style="margin-bottom:10px;">
-          <strong>Filter</strong>
-          <div id="mailboxChips" class="chips"></div>
+          <strong>Mailboxes</strong>
+          <span id="liveCountLabel" class="muted"></span>
+          <div id="mailboxChips" class="chips" style="width:100%; margin-top:4px;"></div>
         </div>
         <div id="messageList" class="msg-list"></div>
       </div>
@@ -301,7 +304,7 @@
             } else if (line.startsWith("event:")) ev = line.slice(6).trim();
             else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
           }
-          if (ev === "message" || ev === "ack") loadMailboxesAndMessages();
+          if (ev === "message" || ev === "ack" || ev === "presence") loadMailboxesAndMessages();
           else if (ev === "post") loadChannelsAndFeed();
         }
       }
@@ -322,6 +325,11 @@
       chips.textContent = "";
       dl.textContent = "";
 
+      const liveMailboxes = (mbData.mailboxes || []).filter((m) => (m.live || 0) > 0);
+      $("liveCountLabel").textContent = liveMailboxes.length
+        ? "(" + liveMailboxes.length + " live)"
+        : "";
+
       const allChip = document.createElement("button");
       allChip.className = "chip" + (selectedMailbox === "*" ? " active" : "");
       allChip.textContent = "all";
@@ -335,6 +343,13 @@
 
         const c = document.createElement("button");
         c.className = "chip" + (selectedMailbox === m.mailbox ? " active" : "");
+        if ((m.live || 0) > 0) {
+          const d = document.createElement("span");
+          d.className = "live-dot";
+          d.title = "Live: " + (m.listeners || []).join(", ");
+          c.appendChild(d);
+          c.title = "Live: " + (m.listeners || []).join(", ");
+        }
         c.appendChild(document.createTextNode(m.mailbox));
         if (m.unread > 0) {
           const b = document.createElement("span");
@@ -342,7 +357,11 @@
           b.textContent = String(m.unread);
           c.appendChild(b);
         }
-        c.onclick = () => { selectedMailbox = m.mailbox; loadMailboxesAndMessages(); };
+        c.onclick = () => {
+          selectedMailbox = m.mailbox;
+          if (!$("sendTo").value.trim()) $("sendTo").value = m.mailbox;
+          loadMailboxesAndMessages();
+        };
         chips.appendChild(c);
       }
 
