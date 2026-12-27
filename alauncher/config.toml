@@ -192,23 +192,21 @@ fi
 
 target="$2"
 case "$target" in
-  si|sdi|off) ;;
+  si)  target_desc="system awake" ;;
+  sdi) target_desc="display + system awake" ;;
+  off) target_desc="normal sleep" ;;
   *) echo "Unknown mode: $target" >&2; exit 1 ;;
 esac
 
 if [ "$target" = "$cur_mode" ]; then
-  case "$target" in
-    si)  jq -nc '{final: "Caffeinate: already system awake (-si)"}' ;;
-    sdi) jq -nc '{final: "Caffeinate: already display + system awake (-sdi)"}' ;;
-    off) jq -nc '{final: "Caffeinate: already off"}' ;;
-  esac
+  jq -nc --arg f "Caffeinate: already $target ($target_desc)" '{final: $f}'
   exit 0
 fi
 
 if [ "$target" = "off" ]; then
   stop_pid "$cur_pid"
   rm -f "$pid_file"
-  jq -nc '{final: "Caffeinate: off"}'
+  jq -nc --arg f "Caffeinate: $cur_mode → off ($target_desc)" '{final: $f}'
   exit 0
 fi
 
@@ -231,10 +229,7 @@ fi
 
 stop_pid "$cur_pid"
 
-case "$target" in
-  si)  jq -nc '{final: "Caffeinate: system awake (-si)"}' ;;
-  sdi) jq -nc '{final: "Caffeinate: display + system awake (-sdi)"}' ;;
-esac
+jq -nc --arg f "Caffeinate: $cur_mode → $target ($target_desc)" '{final: $f}'
 '''
 
 # Lists your Clipper password entries, then your KeePassXC entries as kp/<group>/<entry>;
