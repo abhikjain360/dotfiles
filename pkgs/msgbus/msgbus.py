@@ -296,14 +296,15 @@ def cmd_mailboxes(args: argparse.Namespace, cfg: Dict[str, Any], raw_argv: List[
     if not rows:
         print("no mailboxes yet")
         return 0
-    print(f"{'MAILBOX':<24} {'LIVE':<22} {'UNREAD':<8} {'TOTAL':<8} LAST")
+    print(f"{'MAILBOX':<24} {'LIVE':<22} {'UNREAD':<8} {'TOTAL':<8} {'LAST':<26} DESC")
     for r in rows:
         listeners = r.get("listeners") or []
         live_s = ", ".join(listeners) if listeners else "-"
         if len(live_s) > 20:
             live_s = live_s[:17] + "..."
+        desc_s = (r.get("desc") or "").strip()
         print(
-            f"{r['mailbox']:<24} {live_s:<22} {r['unread']:<8} {r['total']:<8} {r.get('last_at', '')}"
+            f"{r['mailbox']:<24} {live_s:<22} {r['unread']:<8} {r['total']:<8} {r.get('last_at', ''):<26} {desc_s}".rstrip()
         )
     return 0
 
@@ -364,6 +365,36 @@ def cmd_claim(args: argparse.Namespace, cfg: Dict[str, Any], raw_argv: List[str]
     return 0 if res.get("claimed") else 1
 
 
+def _record_listener_mailboxes(as_name: str, mailboxes: List[str], desc: str = "") -> None:
+    """Record active mailbox list (and optional description) for `as_name` so hooks track task-named inboxes.
+
+    Stored under `watch/listeners/` (disjoint from `watch/dirty/*`, preserving
+    watch-daemon as the single writer of dirty flags).
+    """
+    try:
+        ldir = watch_cache_dir() / "listeners"
+        ldir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        os.chmod(ldir, 0o700)
+        dedup = list(dict.fromkeys(mailboxes))
+        path = ldir / f"{dirty_file_name(as_name)}.json"
+        tmp = ldir / f"{dirty_file_name(as_name)}.{os.getpid()}.tmp"
+        payload = json.dumps(
+            {
+                "as": as_name,
+                "mailboxes": dedup,
+                "desc": desc.strip()[:140],
+                "pid": os.getpid(),
+                "updated_at": time.time(),
+            }
+        )
+        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(payload + "\n")
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
 def cmd_wait(args: argparse.Namespace, cfg: Dict[str, Any], raw_argv: List[str]) -> int:
     # Two-phase push-wait matching wm wait semantics:
     #   exit 0: printed new messages and confirmed read
@@ -371,11 +402,17 @@ def cmd_wait(args: argparse.Namespace, cfg: Dict[str, Any], raw_argv: List[str])
     #   exit 3: superseded by a newer listener with the same --as name
     # When --reconnect-timeout 0, retry forever with bounded exponential backoff
     # so laptop sleep or brief hub restarts never kill the listener.
-    pairs: List[Tuple[str, str]] = [("mailbox", m) for m in args.mailbox]
+    mailboxes = list(dict.fromkeys(args.mailbox))
+    desc = (args.desc or "").strip()[:140]
+    if args.as_name:
+        _record_listener_mailboxes(args.as_name, mailboxes, desc=desc)
+    pairs: List[Tuple[str, str]] = [("mailbox", m) for m in mailboxes]
     pairs.append(("confirm_later", "1"))
     pairs.append(("timeout", str(args.poll_timeout)))
     if args.as_name:
         pairs.append(("as", args.as_name))
+    if desc:
+        pairs.append(("desc", desc))
     qs = urllib.parse.urlencode(pairs)
 
     deadline = time.monotonic() + args.reconnect_timeout
@@ -890,18 +927,26 @@ def cmd_config(args: argparse.Namespace, _cfg: Dict[str, Any], _raw: List[str]) 
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="msgbus", description="Personal message bus CLI.")
+    p = argparse.ArgumentParser(
+        prog="msgbus",
+        description="Personal message bus CLI for agents, hosts, bgjob, and phone alerts.",
+    )
     sub = p.add_subparsers(dest="cmd", required=True)
 
     sp = sub.add_parser("send", help="Send a message to a mailbox")
-    sp.add_argument("--to", required=True)
-    sp.add_argument("--from", dest="sender")
-    sp.add_argument("--priority", choices=("silent", "normal", "ping", "ring"), default="normal")
-    sp.add_argument("--title", default="")
-    sp.add_argument("--reply-to", type=int, default=None)
-    sp.add_argument("--key", default=None)
-    sp.add_argument("--json", action="store_true")
-    sp.add_argument("text", nargs="*")
+    sp.add_argument("--to", required=True, help="Target mailbox (e.g. agy:kitchen-2bd4, phone, human)")
+    sp.add_argument("--from", dest="sender", help="Sender mailbox/name (default: host config default_from)")
+    sp.add_argument(
+        "--priority",
+        choices=("silent", "normal", "ping", "ring"),
+        default="normal",
+        help="Delivery urgency: silent/normal (inbox only), ping (phone push), ring (alarm)",
+    )
+    sp.add_argument("--title", default="", help="Optional short subject/title")
+    sp.add_argument("--reply-to", type=int, default=None, help="Optional parent message ID")
+    sp.add_argument("--key", default=None, help="Optional idempotency key to deduplicate retries")
+    sp.add_argument("--json", action="store_true", help="Output raw JSON response")
+    sp.add_argument("text", nargs="*", help="Message body (or pipe via stdin if omitted)")
     sp.set_defaults(func=cmd_send)
 
     for pname, help_txt in (
@@ -909,102 +954,134 @@ def build_parser() -> argparse.ArgumentParser:
         ("ring", "Send a full-screen alarm ring to phone"),
     ):
         sp = sub.add_parser(pname, help=help_txt)
-        sp.add_argument("--to", default="phone")
-        sp.add_argument("--from", dest="sender")
-        sp.add_argument("--title", default="")
-        sp.add_argument("--key", default=None)
-        sp.add_argument("--json", action="store_true")
-        sp.add_argument("text", nargs="*")
+        sp.add_argument("--to", default="phone", help="Target mailbox (default: phone)")
+        sp.add_argument("--from", dest="sender", help="Sender mailbox/name")
+        sp.add_argument("--title", default="", help="Notification/alarm title")
+        sp.add_argument("--key", default=None, help="Optional idempotency key")
+        sp.add_argument("--json", action="store_true", help="Output raw JSON response")
+        sp.add_argument("text", nargs="*", help="Alert body (or pipe via stdin)")
         sp.set_defaults(func=lambda a, c, r, pr=pname: cmd_quick_phone(pr, a, c, r))
 
     sp = sub.add_parser("inbox", help="Read messages in a mailbox")
-    sp.add_argument("mailbox", nargs="?", default="*")
-    sp.add_argument("--unread", action="store_true")
-    sp.add_argument("--mark-read", action="store_true")
-    sp.add_argument("--limit", type=int, default=30)
-    sp.add_argument("--json", action="store_true")
+    sp.add_argument("mailbox", nargs="?", default="*", help="Mailbox name, or '*' for all (default: *)")
+    sp.add_argument("--unread", action="store_true", help="Show only unread (stored/handed_over) messages")
+    sp.add_argument("--mark-read", action="store_true", help="Mark returned messages as read")
+    sp.add_argument("--limit", type=int, default=30, help="Max messages to return (default: 30)")
+    sp.add_argument("--json", action="store_true", help="Output raw JSON")
     sp.set_defaults(func=cmd_inbox)
 
-    sp = sub.add_parser("mailboxes", help="List mailboxes and unread counts")
-    sp.add_argument("--json", action="store_true")
+    sp = sub.add_parser("mailboxes", help="List mailboxes, live listeners, and unread counts")
+    sp.add_argument("--json", action="store_true", help="Output raw JSON")
     sp.set_defaults(func=cmd_mailboxes)
 
     sp = sub.add_parser("show", help="Show a single message by id")
-    sp.add_argument("id", type=int)
-    sp.add_argument("--json", action="store_true")
+    sp.add_argument("id", type=int, help="Numeric message ID")
+    sp.add_argument("--json", action="store_true", help="Output raw JSON")
     sp.set_defaults(func=cmd_show)
 
     sp = sub.add_parser("ack", help="Acknowledge or mark messages read")
-    sp.add_argument("ids", type=int, nargs="+")
-    sp.add_argument("--read-only", action="store_true")
-    sp.add_argument("--as", dest="as_name")
+    sp.add_argument("ids", type=int, nargs="+", help="One or more numeric message IDs")
+    sp.add_argument("--read-only", action="store_true", help="Mark as 'read' instead of 'acked'")
+    sp.add_argument("--as", dest="as_name", help="Identity performing the ack")
     sp.set_defaults(func=cmd_ack)
 
     sp = sub.add_parser("claim", help="Atomically claim a message in a shared mailbox")
-    sp.add_argument("id", type=int)
-    sp.add_argument("--as", dest="as_name", required=True)
-    sp.add_argument("--json", action="store_true")
+    sp.add_argument("id", type=int, help="Numeric message ID")
+    sp.add_argument("--as", dest="as_name", required=True, help="Claimant identity")
+    sp.add_argument("--json", action="store_true", help="Output raw JSON")
     sp.set_defaults(func=cmd_claim)
 
-    sp = sub.add_parser("wait", help="Block until a message arrives in mailbox(es)")
-    sp.add_argument("--mailbox", action="append", required=True)
-    sp.add_argument("--as", dest="as_name")
-    sp.add_argument("--poll-timeout", type=int, default=55)
-    sp.add_argument("--reconnect-timeout", type=int, default=300)
-    sp.add_argument("--json", action="store_true")
+    sp = sub.add_parser(
+        "wait",
+        help="Block until a message arrives in mailbox(es)",
+        description=(
+            "Wait reactively for new message(s) on one or more mailboxes, print them, "
+            "confirm delivery, and exit 0. Exit codes: 0=delivered, 2=reconnect timeout "
+            "exceeded, 3=superseded by a newer waiter with the same --as (do not restart)."
+        ),
+    )
+    sp.add_argument(
+        "--mailbox",
+        action="append",
+        required=True,
+        help="Mailbox to listen on; repeatable (e.g. --mailbox agy:kitchen-2bd4 --mailbox agy:kitchen)",
+    )
+    sp.add_argument(
+        "--as",
+        dest="as_name",
+        help="Unique listener ID (e.g. agy-<conv_id[:8]>); a newer waiter with the same --as supersedes older ones cleanly (even across mailbox renames)",
+    )
+    sp.add_argument(
+        "--desc",
+        default="",
+        help="Short human-readable task summary shown in the mobile/web UI (e.g. 'Meal prep & Knuspr groceries')",
+    )
+    sp.add_argument(
+        "--poll-timeout",
+        type=int,
+        default=55,
+        help="Single long-poll HTTP timeout in seconds, 5..120 (default: 55)",
+    )
+    sp.add_argument(
+        "--reconnect-timeout",
+        type=int,
+        default=300,
+        help="Seconds to retry on hub disconnect/502; 0=retry forever across sleep & restarts (default: 300)",
+    )
+    sp.add_argument("--json", action="store_true", help="Output messages as JSON array")
     sp.set_defaults(func=cmd_wait)
 
     sp = sub.add_parser("drain", help="Atomically drain stored (unclaimed) messages for mailbox(es)")
-    sp.add_argument("--mailbox", action="append", required=True)
-    sp.add_argument("--as", dest="as_name")
-    sp.add_argument("--timeout", type=float, default=15.0)
-    sp.add_argument("--json", action="store_true")
+    sp.add_argument("--mailbox", action="append", required=True, help="Mailbox to drain (repeatable)")
+    sp.add_argument("--as", dest="as_name", help="Identity draining the mailbox")
+    sp.add_argument("--timeout", type=float, default=15.0, help="HTTP timeout in seconds (default: 15)")
+    sp.add_argument("--json", action="store_true", help="Output raw JSON")
     sp.set_defaults(func=cmd_drain)
 
     sp = sub.add_parser("watch-daemon", help="Run local push-hint SSE watcher daemon")
-    sp.add_argument("--as", dest="as_name")
-    sp.add_argument("--read-timeout", type=float, default=25.0)
+    sp.add_argument("--as", dest="as_name", help="Watcher identity shown in hub logs")
+    sp.add_argument("--read-timeout", type=float, default=25.0, help="SSE socket read timeout in seconds (default: 25)")
     sp.set_defaults(func=cmd_watch_daemon)
 
     sp = sub.add_parser("post", help="Post to a pub/sub channel")
-    sp.add_argument("--channel", default="general")
-    sp.add_argument("--from", dest="sender")
-    sp.add_argument("--key", default=None)
-    sp.add_argument("text", nargs="*")
+    sp.add_argument("--channel", default="general", help="Channel name (default: general)")
+    sp.add_argument("--from", dest="sender", help="Sender name")
+    sp.add_argument("--key", default=None, help="Optional idempotency key")
+    sp.add_argument("text", nargs="*", help="Post body (or pipe via stdin)")
     sp.set_defaults(func=cmd_post)
 
     sp = sub.add_parser("feed", help="Read posts from a channel")
-    sp.add_argument("channel", nargs="?", default="general")
-    sp.add_argument("--since", type=int, default=0)
-    sp.add_argument("--limit", type=int, default=30)
-    sp.add_argument("--json", action="store_true")
+    sp.add_argument("channel", nargs="?", default="general", help="Channel name (default: general)")
+    sp.add_argument("--since", type=int, default=0, help="Only return posts with id > SINCE")
+    sp.add_argument("--limit", type=int, default=30, help="Max posts to return (default: 30)")
+    sp.add_argument("--json", action="store_true", help="Output raw JSON")
     sp.set_defaults(func=cmd_feed)
 
-    sp = sub.add_parser("note", help="Shared searchable notes")
+    sp = sub.add_parser("note", help="Shared searchable notes (subcommands: add, search)")
     nsub = sp.add_subparsers(dest="note_cmd", required=True)
-    na = nsub.add_parser("add", help="Add a note")
-    na.add_argument("--title", required=True)
-    na.add_argument("--tag", default="note")
-    na.add_argument("--from", dest="sender")
-    na.add_argument("text", nargs="*")
+    na = nsub.add_parser("add", help="Add a shared note")
+    na.add_argument("--title", required=True, help="Note title")
+    na.add_argument("--tag", default="note", help="Short category tag (default: note)")
+    na.add_argument("--from", dest="sender", help="Author name")
+    na.add_argument("text", nargs="*", help="Note body (or pipe via stdin)")
     na.set_defaults(func=cmd_note_add)
 
-    ns = nsub.add_parser("search", help="Full-text search notes")
-    ns.add_argument("--tag", default="")
-    ns.add_argument("--limit", type=int, default=20)
-    ns.add_argument("--json", action="store_true")
-    ns.add_argument("query", nargs="*")
+    ns = nsub.add_parser("search", help="Full-text search notes (omit query to list recent notes)")
+    ns.add_argument("--tag", default="", help="Optional tag filter")
+    ns.add_argument("--limit", type=int, default=20, help="Max notes to return (default: 20)")
+    ns.add_argument("--json", action="store_true", help="Output raw JSON")
+    ns.add_argument("query", nargs="*", help="Search words (omit to list latest notes)")
     ns.set_defaults(func=cmd_note_search)
 
-    sp = sub.add_parser("status", help="Show hub status")
-    sp.add_argument("--json", action="store_true")
+    sp = sub.add_parser("status", help="Show hub status and active listener counts")
+    sp.add_argument("--json", action="store_true", help="Output raw JSON")
     sp.set_defaults(func=cmd_status)
 
     sp = sub.add_parser("config", help="Write local 0600 msgbus client config")
-    sp.add_argument("--url")
-    sp.add_argument("--token")
-    sp.add_argument("--ssh-host")
-    sp.add_argument("--default-from")
+    sp.add_argument("--url", help="Hub base URL")
+    sp.add_argument("--token", help="Bearer auth token")
+    sp.add_argument("--ssh-host", help="Fallback SSH host")
+    sp.add_argument("--default-from", help="Default sender name")
     sp.set_defaults(func=cmd_config)
 
     return p

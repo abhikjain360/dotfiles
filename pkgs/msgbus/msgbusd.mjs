@@ -194,22 +194,31 @@ function broadcastPresence() {
 }
 
 function collectLiveListeners() {
-  const map = new Map();
-  const add = (mb, label) => {
-    if (!map.has(mb)) map.set(mb, []);
-    map.get(mb).push(label);
+  const listenersByMb = new Map();
+  const descByMb = new Map();
+  const add = (mb, label, desc) => {
+    if (!listenersByMb.has(mb)) listenersByMb.set(mb, []);
+    listenersByMb.get(mb).push(label);
+    if (desc && !descByMb.has(mb)) descByMb.set(mb, desc);
   };
   for (const w of waiters) {
     if (w.done) continue;
     const label = w.asName ? `${w.asName} (wait)` : "wait";
-    for (const mb of w.mailboxes) add(mb, label);
+    for (const mb of w.mailboxes) add(mb, label, w.desc || "");
   }
   for (const c of sseClients) {
     if (c.mailboxes === null) continue;
     const label = c.asName ? `${c.asName} (sse)` : "sse";
-    for (const mb of c.mailboxes) add(mb, label);
+    for (const mb of c.mailboxes) add(mb, label, "");
   }
-  return map;
+  return { listenersByMb, descByMb };
+}
+
+function makePreview(title, body) {
+  const t = String(title || "").trim();
+  const b = String(body || "").replace(/\s+/g, " ").trim();
+  const combined = t && b ? `${t} — ${b}` : t || b;
+  return combined.length > 120 ? combined.slice(0, 119) + "…" : combined;
 }
 
 function buildMailboxSummary() {
@@ -227,31 +236,69 @@ function buildMailboxSummary() {
     )
     .all();
 
-  const live = collectLiveListeners();
+  // Compute latest message preview per mailbox across both incoming and outgoing
+  // traffic so two-way conversations show the most recent exchange in the sidebar.
+  const latestByMb = new Map();
+  const recentMsgs = db
+    .prepare(
+      `SELECT id, sender, recipient, title, body, created_at
+       FROM messages
+       ORDER BY id DESC
+       LIMIT 500`,
+    )
+    .all();
+  for (const m of recentMsgs) {
+    for (const mb of [m.recipient, m.sender]) {
+      if (!mb || latestByMb.has(mb)) continue;
+      latestByMb.set(mb, {
+        last_id: m.id,
+        last_at: m.created_at,
+        last_sender: m.sender,
+        last_recipient: m.recipient,
+        last_preview: makePreview(m.title, m.body),
+      });
+    }
+  }
+
+  const { listenersByMb, descByMb } = collectLiveListeners();
   const byName = new Map();
   for (const r of rows) {
-    const listeners = live.get(r.mailbox) || [];
+    const listeners = listenersByMb.get(r.mailbox) || [];
+    const latest = latestByMb.get(r.mailbox);
     byName.set(r.mailbox, {
       ...r,
+      last_id: latest ? Math.max(r.last_id || 0, latest.last_id) : r.last_id || 0,
+      last_at: latest && latest.last_id >= (r.last_id || 0) ? latest.last_at : r.last_at || "",
+      last_sender: latest ? latest.last_sender : "",
+      last_preview: latest ? latest.last_preview : "",
+      desc: descByMb.get(r.mailbox) || "",
       live: listeners.length,
       listeners,
     });
   }
-  for (const [mb, listeners] of live.entries()) {
+  for (const [mb, listeners] of listenersByMb.entries()) {
     if (!byName.has(mb)) {
+      const latest = latestByMb.get(mb);
       byName.set(mb, {
         mailbox: mb,
         total: 0,
         unread: 0,
-        last_id: 0,
-        last_at: "",
+        last_id: latest ? latest.last_id : 0,
+        last_at: latest ? latest.last_at : "",
+        last_sender: latest ? latest.last_sender : "",
+        last_preview: latest ? latest.last_preview : "",
+        desc: descByMb.get(mb) || "",
         live: listeners.length,
         listeners,
       });
     }
   }
   return [...byName.values()].sort(
-    (a, b) => (b.live > 0 ? 1 : 0) - (a.live > 0 ? 1 : 0) || b.last_id - a.last_id,
+    (a, b) =>
+      (b.live > 0 ? 1 : 0) - (a.live > 0 ? 1 : 0) ||
+      (b.unread > 0 ? 1 : 0) - (a.unread > 0 ? 1 : 0) ||
+      b.last_id - a.last_id ||
+      a.mailbox.localeCompare(b.mailbox),
   );
 }
 
@@ -658,29 +705,32 @@ function handleWait(req, res, url) {
   }
   const asRaw = url.searchParams.get("as");
   const asName = asRaw ? assertName(asRaw, "as") : null;
+  const descRaw = url.searchParams.get("desc") || "";
+  const desc = descRaw.replace(/\s+/g, " ").trim().slice(0, 140);
   const confirmLater = url.searchParams.get("confirm_later") === "1";
   const timeoutSec = Math.min(
     Math.max(Number(url.searchParams.get("timeout") || "55") || 55, 5),
     120,
   );
 
-  // Supersede any existing waiter with the same listener name on overlapping mailboxes.
+  // Supersede any existing waiter with the same listener name (covers both
+  // duplicate re-arms and in-place mailbox renames for the same session).
+  let supersededAny = false;
   if (asName) {
     for (const existing of Array.from(waiters)) {
       if (existing.asName !== asName) continue;
-      const overlap = mailboxList.some((m) => existing.mailboxes.has(m));
-      if (overlap) {
-        existing.done = true;
-        clearTimeout(existing.timer);
-        waiters.delete(existing);
-        sendJson(existing.res, 409, { superseded: true });
-      }
+      existing.done = true;
+      clearTimeout(existing.timer);
+      waiters.delete(existing);
+      supersededAny = true;
+      sendJson(existing.res, 409, { superseded: true });
     }
   }
 
   // Immediate delivery if messages are already queued.
   const immediate = fetchStoredForWaiter(mailboxList, confirmLater);
   if (immediate.length) {
+    if (supersededAny) setImmediate(broadcastPresence);
     return sendJson(res, 200, { messages: immediate });
   }
 
@@ -688,6 +738,7 @@ function handleWait(req, res, url) {
     res,
     mailboxes: new Set(mailboxList),
     asName,
+    desc,
     confirmLater,
     done: false,
     timer: null,
@@ -869,40 +920,61 @@ const server = http.createServer(async (req, res) => {
       }
 
       if (req.method === "GET" && pathname === "/api/inbox") {
+        const participant = url.searchParams.get("participant") || "";
         const mailbox = url.searchParams.get("mailbox") || "*";
         const unread = url.searchParams.get("unread") === "1";
         const markRead = url.searchParams.get("mark_read") === "1";
+        const q = (url.searchParams.get("q") || "").trim();
+        const prioRaw = (url.searchParams.get("priority") || "").trim();
         const limit = Math.min(
           Math.max(Number(url.searchParams.get("limit") || "50") || 50, 1),
           200,
         );
-        let rows;
-        if (mailbox === "*") {
-          rows = unread
-            ? db
-                .prepare(
-                  `SELECT * FROM messages WHERE state IN ('stored','handed_over') ORDER BY id DESC LIMIT ?`,
-                )
-                .all(limit)
-                .reverse()
-            : db
-                .prepare(`SELECT * FROM messages ORDER BY id DESC LIMIT ?`)
-                .all(limit)
-                .reverse();
-        } else {
+
+        const where = [];
+        const params = [];
+        if (participant) {
+          assertName(participant, "participant");
+          where.push("(recipient = ? OR sender = ?)");
+          params.push(participant, participant);
+        } else if (mailbox !== "*") {
           assertName(mailbox, "mailbox");
-          rows = unread
-            ? db
-                .prepare(
-                  `SELECT * FROM messages WHERE recipient = ? AND state IN ('stored','handed_over') ORDER BY id ASC LIMIT ?`,
-                )
-                .all(mailbox, limit)
-            : db
-                .prepare(
-                  `SELECT * FROM messages WHERE recipient = ? ORDER BY id DESC LIMIT ?`,
-                )
-                .all(mailbox, limit)
-                .reverse();
+          where.push("recipient = ?");
+          params.push(mailbox);
+        }
+        if (unread) {
+          where.push("state IN ('stored','handed_over')");
+        }
+        if (prioRaw) {
+          const prios = prioRaw
+            .split(",")
+            .map((s) => s.trim())
+            .filter((s) => PRIORITIES.has(s));
+          if (prios.length) {
+            where.push(`priority IN (${prios.map(() => "?").join(",")})`);
+            params.push(...prios);
+          }
+        }
+        if (q) {
+          const escaped = q.toLowerCase().replace(/[\\%_]/g, (ch) => "\\" + ch);
+          const like = `%${escaped}%`;
+          where.push(
+            "(LOWER(title) LIKE ? ESCAPE '\\' OR LOWER(body) LIKE ? ESCAPE '\\' OR LOWER(sender) LIKE ? ESCAPE '\\' OR LOWER(recipient) LIKE ? ESCAPE '\\')",
+          );
+          params.push(like, like, like, like);
+        }
+
+        const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : "";
+        let rows;
+        if (!participant && mailbox !== "*" && unread && !q && !prioRaw) {
+          rows = db
+            .prepare(`SELECT * FROM messages ${whereSql} ORDER BY id ASC LIMIT ?`)
+            .all(...params, limit);
+        } else {
+          rows = db
+            .prepare(`SELECT * FROM messages ${whereSql} ORDER BY id DESC LIMIT ?`)
+            .all(...params, limit)
+            .reverse();
         }
         if (markRead && rows.length) {
           const ts = nowIso();

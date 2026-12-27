@@ -2,223 +2,779 @@
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-<meta name="theme-color" content="#1e1e2e" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
+<meta name="theme-color" content="#181825" />
 <title>msgbus</title>
 <style>
   :root {
-    --base: #1e1e2e; --mantle: #181825; --crust: #11111b;
-    --surface0: #313244; --surface1: #45475a; --surface2: #585b70;
-    --text: #cdd6f4; --subtext: #a6adc8; --muted: #7f849c;
-    --mauve: #cba6f7; --blue: #89b4fa; --green: #a6e3a1;
-    --yellow: #f9e2af; --peach: #fab387; --red: #f38ba8;
+    --base: #1e1e2e;
+    --mantle: #181825;
+    --crust: #11111b;
+    --surface0: #313244;
+    --surface1: #45475a;
+    --surface2: #585b70;
+    --hover: #252638;
+    --active-bg: rgba(203, 166, 247, 0.13);
+    --me-bg: rgba(203, 166, 247, 0.14);
+    --me-border: rgba(203, 166, 247, 0.36);
+    --text: #cdd6f4;
+    --subtext: #a6adc8;
+    --muted: #7f849c;
+    --mauve: #cba6f7;
+    --lavender: #b4befe;
+    --blue: #89b4fa;
+    --sapphire: #74c7ec;
+    --teal: #94e2d5;
+    --green: #a6e3a1;
+    --yellow: #f9e2af;
+    --peach: #fab387;
+    --red: #f38ba8;
     --radius: 12px;
+    --header-h: 52px;
   }
-  * { box-sizing: border-box; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   html, body {
-    margin: 0; padding: 0; background: var(--base); color: var(--text);
+    margin: 0; padding: 0; height: 100%; width: 100%;
+    background: var(--base); color: var(--text);
     font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
-    min-height: 100dvh;
+    overflow: hidden;
   }
-  header {
-    position: sticky; top: 0; z-index: 10;
-    background: var(--mantle); border-bottom: 1px solid var(--surface0);
-    padding: 10px 14px; display: flex; align-items: center; gap: 10px;
-  }
-  header h1 { margin: 0; font-size: 17px; font-weight: 700; color: var(--mauve); letter-spacing: 0.3px; }
-  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); display: inline-block; }
-  .dot.live { background: var(--green); box-shadow: 0 0 8px var(--green); }
-  .dot.err { background: var(--red); }
-  .spacer { flex: 1; }
-  .tabs { display: flex; gap: 6px; padding: 8px 14px; background: var(--mantle); border-bottom: 1px solid var(--surface0); overflow-x: auto; }
-  .tab {
-    background: transparent; color: var(--subtext); border: 1px solid var(--surface0);
-    border-radius: 999px; padding: 6px 13px; cursor: pointer; font-size: 13px; white-space: nowrap;
-  }
-  .tab.active { background: var(--mauve); color: var(--crust); border-color: var(--mauve); font-weight: 600; }
-  main { max-width: 820px; margin: 0 auto; padding: 14px; display: flex; flex-direction: column; gap: 14px; }
-  .card { background: var(--mantle); border: 1px solid var(--surface0); border-radius: var(--radius); padding: 14px; }
-  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-  input, select, textarea {
-    background: var(--crust); color: var(--text); border: 1px solid var(--surface1);
-    border-radius: 8px; padding: 8px 10px; font: inherit; outline: none;
-  }
-  input:focus, select:focus, textarea:focus { border-color: var(--mauve); }
-  textarea { width: 100%; min-height: 70px; resize: vertical; }
+  button, input, select, textarea { font: inherit; color: inherit; }
   button {
     background: var(--surface0); color: var(--text); border: 1px solid var(--surface1);
-    border-radius: 8px; padding: 8px 13px; font: inherit; cursor: pointer; font-weight: 500;
+    border-radius: 10px; padding: 7px 12px; cursor: pointer; font-weight: 500;
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    transition: background 0.12s ease, border-color 0.12s ease, opacity 0.12s ease;
   }
+  button:hover:not(:disabled) { background: var(--surface1); }
+  button:disabled { opacity: 0.45; cursor: default; }
   button.primary { background: var(--mauve); color: var(--crust); border-color: var(--mauve); font-weight: 600; }
-  button.small { padding: 4px 9px; font-size: 12px; }
-  button:disabled { opacity: 0.5; cursor: default; }
-  .chips { display: flex; gap: 6px; flex-wrap: wrap; }
-  .chip {
-    background: var(--crust); border: 1px solid var(--surface0); color: var(--subtext);
-    padding: 5px 10px; border-radius: 999px; font-size: 13px; cursor: pointer;
+  button.primary:hover:not(:disabled) { filter: brightness(1.06); background: var(--mauve); }
+  button.ghost { background: transparent; border-color: transparent; color: var(--subtext); padding: 6px 8px; }
+  button.ghost:hover:not(:disabled) { background: var(--surface0); color: var(--text); }
+  button.sm { padding: 4px 10px; font-size: 12.5px; border-radius: 8px; }
+  input, select, textarea {
+    background: var(--crust); color: var(--text); border: 1px solid var(--surface0);
+    border-radius: 10px; padding: 9px 12px; outline: none;
+    transition: border-color 0.12s ease;
+  }
+  input:focus, select:focus, textarea:focus { border-color: var(--mauve); }
+  input::placeholder, textarea::placeholder { color: var(--muted); }
+  .hidden { display: none !important; }
+  .spacer { flex: 1; min-width: 4px; }
+  .muted { color: var(--muted); font-size: 13px; }
+  .err-banner {
+    background: rgba(243, 139, 168, 0.14); border: 1px solid rgba(243, 139, 168, 0.5);
+    color: var(--red); padding: 9px 12px; border-radius: 10px; font-size: 13px;
+    display: flex; align-items: center; gap: 8px;
+  }
+
+  /* App Shell */
+  .app-shell {
+    display: flex; flex-direction: column;
+    height: 100dvh; width: 100%; overflow: hidden;
+  }
+
+  /* Top Header */
+  .topbar {
+    height: var(--header-h); flex-shrink: 0;
+    background: var(--mantle); border-bottom: 1px solid var(--surface0);
+    padding: 0 12px; padding-top: env(safe-area-inset-top, 0px);
+    display: flex; align-items: center; gap: 10px; z-index: 20;
+  }
+  .brand { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .brand h1 { margin: 0; font-size: 16px; font-weight: 700; color: var(--mauve); letter-spacing: 0.2px; }
+  .conn-pill {
     display: inline-flex; align-items: center; gap: 6px;
+    font-size: 12px; color: var(--subtext); padding: 3px 8px;
+    background: var(--crust); border: 1px solid var(--surface0); border-radius: 999px;
+    white-space: nowrap;
   }
-  .chip .live-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--green); box-shadow: 0 0 6px var(--green); flex-shrink: 0; }
-  .chip.active { border-color: var(--mauve); color: var(--mauve); background: rgba(203,166,247,0.12); }
-  .badge {
-    display: inline-block; padding: 1px 6px; border-radius: 999px;
-    font-size: 11px; font-weight: 700; margin-left: 5px;
-    background: var(--surface1); color: var(--text);
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex-shrink: 0; }
+  .dot.live { background: var(--green); box-shadow: 0 0 8px rgba(166, 227, 161, 0.8); }
+  .dot.warn { background: var(--yellow); }
+  .dot.err { background: var(--red); }
+
+  .nav-tabs { display: flex; gap: 4px; background: var(--crust); padding: 3px; border-radius: 999px; border: 1px solid var(--surface0); }
+  .nav-tab {
+    background: transparent; border: none; border-radius: 999px;
+    padding: 5px 12px; font-size: 13px; color: var(--subtext); font-weight: 500;
+    white-space: nowrap;
   }
-  .badge.unread { background: var(--red); color: var(--crust); }
-  .prio { font-size: 11px; font-weight: 700; text-transform: uppercase; padding: 2px 7px; border-radius: 999px; }
+  .nav-tab:hover { background: var(--hover); color: var(--text); }
+  .nav-tab.active { background: var(--mauve); color: var(--crust); font-weight: 600; }
+  .nav-tab .pill-count {
+    background: var(--red); color: var(--crust);
+    font-size: 11px; font-weight: 700; padding: 0 6px; border-radius: 999px;
+    min-width: 18px; text-align: center;
+  }
+  .nav-tab.active .pill-count { background: var(--crust); color: var(--mauve); }
+
+  /* Mobile bottom nav */
+  .mobile-nav {
+    display: none; flex-shrink: 0;
+    background: var(--mantle); border-top: 1px solid var(--surface0);
+    padding: 6px 8px calc(6px + env(safe-area-inset-bottom, 0px));
+    gap: 4px;
+  }
+  .mobile-nav .nav-tab {
+    flex: 1; flex-direction: column; gap: 2px; border-radius: 10px;
+    padding: 6px 4px; font-size: 11.5px;
+  }
+
+  /* Auth screen */
+  #authView {
+    flex: 1; display: flex; align-items: center; justify-content: center;
+    padding: 20px; overflow-y: auto;
+  }
+  .auth-card {
+    width: 100%; max-width: 420px;
+    background: var(--mantle); border: 1px solid var(--surface0);
+    border-radius: 16px; padding: 22px; display: flex; flex-direction: column; gap: 14px;
+  }
+  .auth-card h2 { margin: 0; font-size: 19px; color: var(--text); }
+  .field-label { display: block; font-size: 12px; color: var(--subtext); margin-bottom: 5px; font-weight: 500; }
+
+  /* Workspace body */
+  #appBody {
+    flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden;
+  }
+  .tab-panel { flex: 1; min-height: 0; display: flex; overflow: hidden; }
+
+  /* AGENTS SPLIT VIEW */
+  .split-view { flex: 1; min-height: 0; display: flex; width: 100%; overflow: hidden; }
+
+  .sidebar {
+    width: 350px; flex-shrink: 0; display: flex; flex-direction: column;
+    background: var(--mantle); border-right: 1px solid var(--surface0);
+    min-height: 0;
+  }
+  .sidebar-controls {
+    padding: 10px 12px; border-bottom: 1px solid var(--surface0);
+    display: flex; flex-direction: column; gap: 8px; flex-shrink: 0;
+  }
+  .search-wrap {
+    position: relative; display: flex; align-items: center;
+  }
+  .search-wrap input {
+    width: 100%; padding: 9px 32px 9px 34px; font-size: 14px;
+    background: var(--crust); border-radius: 10px;
+  }
+  .search-icon {
+    position: absolute; left: 11px; color: var(--muted); pointer-events: none; font-size: 14px;
+  }
+  .search-clear {
+    position: absolute; right: 6px; padding: 2px 6px; font-size: 14px;
+    border-radius: 6px; color: var(--muted); background: transparent; border: none;
+  }
+  .filter-bar { display: flex; align-items: center; gap: 6px; }
+  .seg-group {
+    display: flex; gap: 3px; background: var(--crust); padding: 3px;
+    border-radius: 9px; border: 1px solid var(--surface0); flex: 1;
+  }
+  .seg-btn {
+    flex: 1; background: transparent; border: none; border-radius: 7px;
+    padding: 5px 6px; font-size: 12.5px; color: var(--subtext); font-weight: 500;
+    gap: 4px;
+  }
+  .seg-btn:hover { color: var(--text); background: var(--hover); }
+  .seg-btn.active { background: var(--surface0); color: var(--text); font-weight: 600; }
+  .seg-count {
+    font-size: 11px; color: var(--muted); font-weight: 600;
+  }
+  .seg-btn.active .seg-count { color: var(--mauve); }
+
+  .agent-list {
+    flex: 1; overflow-y: auto; padding: 6px 8px;
+    display: flex; flex-direction: column; gap: 3px;
+  }
+  .section-hdr {
+    font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.6px;
+    color: var(--muted); padding: 10px 8px 4px; display: flex; align-items: center; gap: 6px;
+  }
+  .agent-row {
+    width: 100%; text-align: left; background: transparent; border: 1px solid transparent;
+    border-radius: 12px; padding: 10px; display: flex; align-items: flex-start; gap: 11px;
+    cursor: pointer; transition: background 0.12s ease, border-color 0.12s ease;
+    min-height: 60px;
+  }
+  .agent-row:hover { background: var(--hover); }
+  .agent-row.selected { background: var(--active-bg); border-color: rgba(203, 166, 247, 0.32); }
+  .agent-row.inactive { opacity: 0.72; }
+  .agent-row.inactive:hover, .agent-row.inactive.selected { opacity: 1; }
+
+  .avatar {
+    width: 40px; height: 40px; border-radius: 12px; flex-shrink: 0;
+    display: flex; align-items: center; justify-content: center;
+    font-weight: 700; font-size: 14px; position: relative;
+    color: var(--crust); user-select: none;
+  }
+  .avatar.sm { width: 34px; height: 34px; border-radius: 10px; font-size: 13px; }
+  .avatar-live {
+    position: absolute; right: -2px; bottom: -2px;
+    width: 12px; height: 12px; border-radius: 50%;
+    background: var(--green); border: 2px solid var(--mantle);
+    box-shadow: 0 0 6px rgba(166, 227, 161, 0.8);
+  }
+  .agent-meta { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+  .agent-top { display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .agent-name {
+    font-weight: 600; font-size: 14.5px; color: var(--text);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .kind-tag {
+    font-size: 10.5px; padding: 1px 6px; border-radius: 999px;
+    background: var(--crust); border: 1px solid var(--surface0); color: var(--muted);
+    flex-shrink: 0;
+  }
+  .agent-time { font-size: 11.5px; color: var(--muted); flex-shrink: 0; margin-left: auto; }
+  .agent-desc {
+    font-size: 12.5px; color: var(--lavender);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .agent-preview-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .agent-preview {
+    font-size: 12.5px; color: var(--subtext); flex: 1; min-width: 0;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .agent-preview.empty { color: var(--muted); font-style: italic; }
+  .unread-badge {
+    background: var(--red); color: var(--crust);
+    font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 999px;
+    flex-shrink: 0; min-width: 20px; text-align: center;
+  }
+
+  /* THREAD PANE */
+  .thread-pane {
+    flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column;
+    background: var(--base);
+  }
+  .thread-empty {
+    flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    padding: 32px; text-align: center; gap: 14px; color: var(--subtext);
+  }
+  .thread-empty h2 { margin: 0; font-size: 18px; color: var(--text); }
+  .quick-picks { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; max-width: 480px; }
+  .quick-pick {
+    background: var(--mantle); border: 1px solid var(--surface0); border-radius: 999px;
+    padding: 7px 13px; font-size: 13.5px; color: var(--text);
+  }
+  .quick-pick:hover { border-color: var(--mauve); background: var(--active-bg); }
+
+  .thread-header {
+    padding: 10px 14px; background: var(--mantle); border-bottom: 1px solid var(--surface0);
+    display: flex; align-items: center; gap: 10px; flex-shrink: 0;
+  }
+  .back-btn { display: none; padding: 6px 9px; font-size: 16px; }
+  .thread-title-block { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+  .thread-title-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .thread-title {
+    font-weight: 700; font-size: 15.5px; color: var(--text);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .status-pill {
+    font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px;
+    display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0;
+  }
+  .status-pill.live { background: rgba(166, 227, 161, 0.14); color: var(--green); border: 1px solid rgba(166, 227, 161, 0.35); }
+  .status-pill.offline { background: rgba(249, 226, 175, 0.1); color: var(--yellow); border: 1px solid rgba(249, 226, 175, 0.28); }
+  .thread-subtitle {
+    font-size: 12px; color: var(--subtext);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+
+  .thread-filter-bar {
+    padding: 8px 14px; background: var(--mantle); border-bottom: 1px solid var(--surface0);
+    display: flex; gap: 8px; align-items: center; flex-wrap: wrap; flex-shrink: 0;
+  }
+  .thread-filter-bar input { flex: 1; min-width: 160px; padding: 6px 10px; font-size: 13.5px; }
+  .chip-toggle {
+    background: var(--crust); border: 1px solid var(--surface0); color: var(--subtext);
+    padding: 5px 10px; border-radius: 999px; font-size: 12.5px;
+  }
+  .chip-toggle.active { border-color: var(--mauve); color: var(--mauve); background: var(--active-bg); }
+
+  /* MESSAGES SCROLL AREA */
+  .messages-scroll {
+    flex: 1; min-height: 0; overflow-y: auto; padding: 14px 16px;
+    display: flex; flex-direction: column; gap: 10px;
+  }
+  .date-divider {
+    align-self: center; font-size: 11.5px; font-weight: 600; color: var(--muted);
+    background: var(--mantle); border: 1px solid var(--surface0);
+    padding: 3px 12px; border-radius: 999px; margin: 6px 0 2px;
+  }
+  .bubble-wrap { display: flex; flex-direction: column; max-width: min(760px, 92%); }
+  .bubble-wrap.mine { align-self: flex-end; align-items: flex-end; }
+  .bubble-wrap.theirs { align-self: flex-start; align-items: flex-start; }
+
+  .bubble {
+    background: var(--mantle); border: 1px solid var(--surface0);
+    border-radius: 14px; padding: 10px 13px;
+    display: flex; flex-direction: column; gap: 6px; width: 100%;
+    position: relative;
+  }
+  .bubble-wrap.mine .bubble {
+    background: var(--me-bg); border-color: var(--me-border);
+    border-bottom-right-radius: 4px;
+  }
+  .bubble-wrap.theirs .bubble { border-bottom-left-radius: 4px; }
+  .bubble.unread { border-left: 3px solid var(--mauve); }
+  .bubble.highlight { box-shadow: 0 0 0 2px var(--yellow); }
+
+  .msg-head {
+    display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+    font-size: 12px; color: var(--subtext);
+  }
+  .route-btn {
+    background: transparent; border: none; padding: 0; color: var(--blue);
+    font-weight: 600; font-size: 12.5px; cursor: pointer;
+  }
+  .route-btn:hover { text-decoration: underline; background: transparent; }
+  .prio-pill {
+    font-size: 10.5px; font-weight: 700; text-transform: uppercase;
+    padding: 1px 7px; border-radius: 999px; letter-spacing: 0.3px;
+  }
   .prio-ring { background: var(--red); color: var(--crust); }
   .prio-ping { background: var(--peach); color: var(--crust); }
-  .prio-normal { background: var(--surface1); color: var(--text); }
   .prio-silent { background: var(--surface0); color: var(--muted); }
-  .msg-list { display: flex; flex-direction: column; gap: 10px; }
-  .msg {
-    background: var(--crust); border: 1px solid var(--surface0); border-radius: 10px;
-    padding: 11px 12px; display: flex; flex-direction: column; gap: 6px;
+  .msg-title { font-weight: 700; font-size: 14.5px; color: var(--text); }
+  .msg-body {
+    white-space: pre-wrap; word-break: break-word; font-size: 14.5px; line-height: 1.5;
+    color: var(--text);
   }
-  .msg.unread { border-left: 3px solid var(--mauve); }
-  .msg.highlight { border-color: var(--yellow); box-shadow: 0 0 0 1px var(--yellow); }
-  .msg-meta { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 12px; color: var(--subtext); }
-  .msg-title { font-weight: 600; color: var(--text); }
-  .msg-body { white-space: pre-wrap; word-break: break-word; font-size: 14px; }
-  .muted { color: var(--muted); font-size: 13px; }
-  .hidden { display: none !important; }
-  .err-banner { background: rgba(243,139,168,0.15); border: 1px solid var(--red); color: var(--red); padding: 10px 12px; border-radius: 8px; font-size: 13px; }
+  .msg-body.clamped {
+    display: -webkit-box; -webkit-line-clamp: 10; -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .expand-btn {
+    align-self: flex-start; padding: 2px 0; background: transparent; border: none;
+    color: var(--mauve); font-size: 12.5px; font-weight: 600;
+  }
+  .expand-btn:hover { background: transparent; text-decoration: underline; }
+  .msg-foot {
+    display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+    font-size: 11.5px; color: var(--muted); margin-top: 2px;
+  }
+  .msg-actions { display: flex; gap: 4px; margin-left: auto; }
+  .msg-actions button { padding: 3px 8px; font-size: 11.5px; border-radius: 7px; }
+
+  /* STICKY COMPOSER */
+  .composer {
+    flex-shrink: 0; background: var(--mantle); border-top: 1px solid var(--surface0);
+    padding: 8px 12px calc(10px + env(safe-area-inset-bottom, 0px));
+    display: flex; flex-direction: column; gap: 7px;
+  }
+  .reply-strip {
+    display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--lavender);
+    background: var(--crust); border-left: 3px solid var(--mauve);
+    padding: 5px 10px; border-radius: 8px;
+  }
+  .composer-tools {
+    display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  }
+  .prio-seg { display: flex; gap: 3px; }
+  .prio-btn {
+    padding: 3px 9px; font-size: 12px; border-radius: 999px;
+    background: var(--crust); border: 1px solid var(--surface0); color: var(--subtext);
+  }
+  .prio-btn.active[data-prio="normal"] { background: var(--surface1); color: var(--text); border-color: var(--surface2); }
+  .prio-btn.active[data-prio="ping"] { background: rgba(250, 179, 135, 0.2); color: var(--peach); border-color: var(--peach); }
+  .prio-btn.active[data-prio="ring"] { background: rgba(243, 139, 168, 0.22); color: var(--red); border-color: var(--red); }
+  .prio-btn.active[data-prio="silent"] { background: var(--surface0); color: var(--muted); border-color: var(--surface1); }
+
+  .composer-main { display: flex; align-items: flex-end; gap: 8px; }
+  .composer-main textarea {
+    flex: 1; min-height: 42px; max-height: 150px; resize: none;
+    padding: 10px 12px; line-height: 1.4; border-radius: 12px;
+  }
+  .send-btn {
+    height: 42px; padding: 0 16px; border-radius: 12px; flex-shrink: 0;
+  }
+
+  /* SINGLE-COLUMN TABS (Feed, Channels, Notes) */
+  .page-col {
+    flex: 1; min-height: 0; display: flex; flex-direction: column;
+    max-width: 880px; width: 100%; margin: 0 auto; overflow: hidden;
+  }
+  .page-toolbar {
+    padding: 12px 14px; background: var(--mantle); border-bottom: 1px solid var(--surface0);
+    display: flex; flex-direction: column; gap: 8px; flex-shrink: 0;
+  }
+  .page-scroll {
+    flex: 1; min-height: 0; overflow-y: auto; padding: 12px 14px;
+    display: flex; flex-direction: column; gap: 10px;
+  }
+  .chip-row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+  .feed-card {
+    background: var(--mantle); border: 1px solid var(--surface0); border-radius: 12px;
+    padding: 11px 13px; display: flex; flex-direction: column; gap: 6px;
+  }
+  .feed-card.unread { border-left: 3px solid var(--mauve); }
+
+  /* MODAL (New Message / Offline Compose) */
+  .modal-backdrop {
+    position: fixed; inset: 0; z-index: 50;
+    background: rgba(17, 17, 27, 0.72); backdrop-filter: blur(4px);
+    display: flex; align-items: center; justify-content: center; padding: 16px;
+  }
+  .modal-card {
+    width: 100%; max-width: 480px; background: var(--mantle);
+    border: 1px solid var(--surface1); border-radius: 16px; padding: 18px;
+    display: flex; flex-direction: column; gap: 12px;
+  }
+  .modal-hdr { display: flex; align-items: center; gap: 8px; }
+  .modal-hdr h3 { margin: 0; font-size: 16px; }
+  .suggest-list {
+    display: flex; flex-wrap: wrap; gap: 6px; max-height: 110px; overflow-y: auto;
+  }
+
+  /* EMPTY STATES */
+  .empty-box {
+    padding: 28px 16px; text-align: center; color: var(--muted); font-size: 14px;
+    display: flex; flex-direction: column; align-items: center; gap: 10px;
+  }
+
+  /* RESPONSIVE MOBILE (< 820px) */
+  @media (max-width: 819px) {
+    .topbar .nav-tabs { display: none; }
+    .mobile-nav { display: flex; }
+    .sidebar { width: 100%; border-right: none; }
+    .split-view .thread-pane { display: none; }
+    .split-view.in-chat .sidebar { display: none; }
+    .split-view.in-chat .thread-pane { display: flex; width: 100%; }
+    .split-view.in-chat .back-btn { display: inline-flex; }
+    .app-shell.mobile-in-chat .topbar,
+    .app-shell.mobile-in-chat .mobile-nav { display: none; }
+    .bubble-wrap { max-width: 94%; }
+    .messages-scroll { padding: 12px; }
+  }
 </style>
 </head>
 <body>
-<header>
-  <span id="connDot" class="dot" title="Stream status"></span>
-  <h1>msgbus</h1>
-  <span id="connLabel" class="muted">signed out</span>
-  <span class="spacer"></span>
-  <button id="refreshBtn" class="small hidden">Refresh</button>
-  <button id="authBtn" class="small">Token</button>
-</header>
+<div id="shell" class="app-shell">
+  <!-- TOP HEADER -->
+  <header class="topbar">
+    <div class="brand">
+      <h1>msgbus</h1>
+      <span class="conn-pill" title="Live event stream status">
+        <span id="connDot" class="dot"></span>
+        <span id="connLabel">signed out</span>
+      </span>
+    </div>
+    <span class="spacer"></span>
+    <nav id="desktopNav" class="nav-tabs hidden" aria-label="Main navigation">
+      <button class="nav-tab active" data-tab="agents">Agents <span id="navUnreadAgents" class="pill-count hidden"></span></button>
+      <button class="nav-tab" data-tab="feed">Feed</button>
+      <button class="nav-tab" data-tab="channels">Channels</button>
+      <button class="nav-tab" data-tab="notes">Notes</button>
+    </nav>
+    <span class="spacer"></span>
+    <button id="authBtn" class="ghost sm" title="Connection & token settings">Settings</button>
+  </header>
 
-<div id="authView" class="hidden">
-  <main>
-    <div class="card">
-      <div class="row" style="margin-bottom:8px;">
-        <strong>Connect to msgbus</strong>
+  <!-- AUTH VIEW -->
+  <section id="authView" class="hidden">
+    <div class="auth-card">
+      <div>
+        <h2>Connect to msgbus</h2>
+        <p class="muted" style="margin:4px 0 0;">Stored locally in this browser only.</p>
       </div>
-      <p class="muted" style="margin-top:0;">Enter your bearer token (stored locally in this browser only).</p>
-      <div class="row">
-        <input id="tokenInput" type="password" placeholder="Bearer token" style="flex:1; min-width:220px;" />
-        <input id="fromInput" type="text" placeholder="Your sender name" value="human" style="width:140px;" />
+      <div>
+        <label class="field-label" for="tokenInput">Bearer token</label>
+        <input id="tokenInput" type="password" placeholder="Paste bearer token" style="width:100%;" autocomplete="off" />
+      </div>
+      <div>
+        <label class="field-label" for="fromInput">Your sender name</label>
+        <input id="fromInput" type="text" placeholder="human" value="human" style="width:100%;" />
+      </div>
+      <div id="authErr" class="err-banner hidden"></div>
+      <div style="display:flex; gap:8px; justify-content:flex-end;">
+        <button id="cancelAuthBtn" class="hidden">Cancel</button>
         <button id="saveAuthBtn" class="primary">Connect</button>
       </div>
-      <div id="authErr" class="err-banner hidden" style="margin-top:10px;"></div>
     </div>
-  </main>
-</div>
+  </section>
 
-<div id="appView" class="hidden">
-  <div class="tabs">
-    <button class="tab active" data-tab="mailboxes">Mailboxes</button>
-    <button class="tab" data-tab="channels">Channels</button>
-    <button class="tab" data-tab="notes">Notes</button>
-  </div>
+  <!-- MAIN APP BODY -->
+  <div id="appBody" class="hidden">
+    <div id="globalErrWrap" class="hidden" style="padding:8px 12px 0; flex-shrink:0;">
+      <div id="globalErr" class="err-banner"></div>
+    </div>
 
-  <main>
-    <div id="globalErr" class="err-banner hidden"></div>
+    <!-- AGENTS / CHAT TAB -->
+    <section id="tab-agents" class="tab-panel">
+      <div id="splitView" class="split-view">
+        <!-- LEFT SIDEBAR: SEARCHABLE AGENT LIST -->
+        <aside class="sidebar">
+          <div class="sidebar-controls">
+            <div class="search-wrap">
+              <span class="search-icon">⌕</span>
+              <input id="agentSearch" type="search" placeholder="Search agents, tasks, previews…" autocomplete="off" />
+              <button id="agentSearchClear" class="search-clear hidden" aria-label="Clear search">×</button>
+            </div>
+            <div class="filter-bar">
+              <div class="seg-group" role="tablist" aria-label="Filter mailboxes">
+                <button class="seg-btn active" data-mfilter="live">Live <span id="cntLive" class="seg-count">0</span></button>
+                <button class="seg-btn" data-mfilter="unread">Unread <span id="cntUnread" class="seg-count">0</span></button>
+                <button class="seg-btn" data-mfilter="all">All <span id="cntAll" class="seg-count">0</span></button>
+              </div>
+              <button id="newMsgBtn" class="sm primary" title="Message any mailbox (including offline)">+ New</button>
+            </div>
+          </div>
+          <div id="agentList" class="agent-list"></div>
+        </aside>
 
-    <!-- MAILBOXES TAB -->
-    <section id="tab-mailboxes" style="display:flex; flex-direction:column; gap:12px;">
-      <div class="card">
-        <div class="row" style="margin-bottom:8px;">
-          <input id="sendTo" type="text" placeholder="To mailbox (e.g. phone, agy:security, human)" style="flex:1; min-width:170px;" list="mailboxSuggestions" />
-          <datalist id="mailboxSuggestions"></datalist>
-          <select id="sendPrio" title="Priority">
-            <option value="normal">normal</option>
-            <option value="ping">ping (phone notif)</option>
-            <option value="ring">ring (phone alarm)</option>
-            <option value="silent">silent</option>
-          </select>
-        </div>
-        <div class="row" style="margin-bottom:8px;">
-          <input id="sendTitle" type="text" placeholder="Optional title" style="flex:1;" />
-        </div>
-        <textarea id="sendBody" placeholder="Send a fire-and-forget message..."></textarea>
-        <div class="row" style="margin-top:8px;">
-          <span id="replyBanner" class="muted hidden"></span>
-          <span class="spacer"></span>
-          <button id="clearReplyBtn" class="small hidden">Cancel reply</button>
-          <button id="sendBtn" class="primary">Send</button>
-        </div>
+        <!-- RIGHT PANE: TWO-WAY THREAD -->
+        <section class="thread-pane">
+          <div id="threadEmpty" class="thread-empty">
+            <h2>Select an agent to chat</h2>
+            <p class="muted" id="emptySubtitle" style="margin:0;">Pick a live agent on the left or start a new message.</p>
+            <div id="quickPicks" class="quick-picks"></div>
+          </div>
+
+          <div id="threadActive" class="hidden" style="display:flex; flex-direction:column; flex:1; min-height:0;">
+            <div class="thread-header">
+              <button id="backBtn" class="ghost back-btn" aria-label="Back to agents">←</button>
+              <div id="threadAvatar" class="avatar sm"></div>
+              <div class="thread-title-block">
+                <div class="thread-title-line">
+                  <span id="threadName" class="thread-title"></span>
+                  <span id="threadStatus" class="status-pill"></span>
+                </div>
+                <div id="threadSub" class="thread-subtitle"></div>
+              </div>
+              <button id="markAllReadBtn" class="sm hidden" title="Mark all unread messages in this chat as read">Mark read</button>
+              <button id="threadSearchToggle" class="ghost sm" title="Search or filter messages in this chat">Filter</button>
+            </div>
+
+            <div id="threadFilterBar" class="thread-filter-bar hidden">
+              <input id="threadSearch" type="search" placeholder="Search in this chat…" autocomplete="off" />
+              <button id="threadScopeBtn" class="chip-toggle active" title="Toggle between two-way chat and incoming-only">Two-way</button>
+              <button id="threadUnreadBtn" class="chip-toggle">Unread</button>
+              <button id="threadAlertsBtn" class="chip-toggle">Alerts</button>
+            </div>
+
+            <div id="threadMessages" class="messages-scroll"></div>
+
+            <div class="composer">
+              <div id="replyStrip" class="reply-strip hidden">
+                <span id="replyText" style="flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;"></span>
+                <button id="clearReplyBtn" class="ghost sm" style="padding:2px 6px;">×</button>
+              </div>
+              <div class="composer-tools">
+                <div class="prio-seg" role="radiogroup" aria-label="Priority">
+                  <button class="prio-btn active" data-prio="normal" type="button">normal</button>
+                  <button class="prio-btn" data-prio="ping" type="button">ping</button>
+                  <button class="prio-btn" data-prio="ring" type="button">ring</button>
+                  <button class="prio-btn" data-prio="silent" type="button">silent</button>
+                </div>
+                <span class="spacer"></span>
+                <button id="toggleTitleBtn" class="ghost sm" type="button">+ Title</button>
+              </div>
+              <input id="sendTitle" type="text" placeholder="Optional subject / title" class="hidden" style="padding:7px 11px; font-size:13.5px;" />
+              <div class="composer-main">
+                <textarea id="sendBody" rows="1" placeholder="Message…"></textarea>
+                <button id="sendBtn" class="primary send-btn" type="button">Send</button>
+              </div>
+            </div>
+          </div>
+        </section>
       </div>
+    </section>
 
-      <div class="card">
-        <div class="row" style="margin-bottom:10px;">
-          <strong>Mailboxes</strong>
-          <span id="liveCountLabel" class="muted"></span>
-          <div id="mailboxChips" class="chips" style="width:100%; margin-top:4px;"></div>
+    <!-- GLOBAL FEED TAB -->
+    <section id="tab-feed" class="tab-panel hidden">
+      <div class="page-col">
+        <div class="page-toolbar">
+          <div class="search-wrap">
+            <span class="search-icon">⌕</span>
+            <input id="feedSearch" type="search" placeholder="Search all messages, titles, senders…" autocomplete="off" />
+          </div>
+          <div class="chip-row">
+            <button class="chip-toggle active" data-ffilter="all">All</button>
+            <button class="chip-toggle" data-ffilter="unread">Unread</button>
+            <button class="chip-toggle" data-ffilter="alerts">Alerts (ping/ring)</button>
+            <button class="chip-toggle" data-ffilter="mine">Sent by me</button>
+            <span class="spacer"></span>
+            <span id="feedCount" class="muted"></span>
+          </div>
         </div>
-        <div id="messageList" class="msg-list"></div>
+        <div id="globalFeedList" class="page-scroll"></div>
       </div>
     </section>
 
     <!-- CHANNELS TAB -->
-    <section id="tab-channels" class="hidden" style="display:flex; flex-direction:column; gap:12px;">
-      <div class="card">
-        <div class="row" style="margin-bottom:8px;">
-          <input id="postChannel" type="text" placeholder="Channel (e.g. alerts, jobs, general)" value="general" style="flex:1;" />
-          <button id="postBtn" class="primary">Post</button>
+    <section id="tab-channels" class="tab-panel hidden">
+      <div class="page-col">
+        <div class="page-toolbar">
+          <div id="channelChips" class="chip-row"></div>
         </div>
-        <textarea id="postBody" placeholder="Post to channel..."></textarea>
-      </div>
-      <div class="card">
-        <div id="channelChips" class="chips" style="margin-bottom:10px;"></div>
-        <div id="feedList" class="msg-list"></div>
+        <div id="channelFeedList" class="page-scroll"></div>
+        <div class="composer">
+          <div class="composer-main">
+            <input id="postChannel" type="text" placeholder="channel" value="general" style="width:120px; flex-shrink:0;" />
+            <textarea id="postBody" rows="1" placeholder="Post to channel…"></textarea>
+            <button id="postBtn" class="primary send-btn" type="button">Post</button>
+          </div>
+        </div>
       </div>
     </section>
 
     <!-- NOTES TAB -->
-    <section id="tab-notes" class="hidden" style="display:flex; flex-direction:column; gap:12px;">
-      <div class="card">
-        <div class="row" style="margin-bottom:8px;">
-          <input id="noteSearch" type="search" placeholder="Full-text search notes..." style="flex:1;" />
-          <button id="noteSearchBtn">Search</button>
-        </div>
-        <details>
-          <summary class="muted" style="cursor:pointer;">+ New note</summary>
-          <div style="margin-top:8px; display:flex; flex-direction:column; gap:8px;">
-            <div class="row">
-              <input id="noteTitle" type="text" placeholder="Title" style="flex:1;" />
-              <input id="noteTag" type="text" placeholder="Tag" value="note" style="width:110px;" />
+    <section id="tab-notes" class="tab-panel hidden">
+      <div class="page-col">
+        <div class="page-toolbar">
+          <div style="display:flex; gap:8px; align-items:center;">
+            <div class="search-wrap" style="flex:1;">
+              <span class="search-icon">⌕</span>
+              <input id="noteSearch" type="search" placeholder="Full-text search shared notes…" autocomplete="off" />
             </div>
-            <textarea id="noteBody" placeholder="Note text..."></textarea>
-            <div class="row"><span class="spacer"></span><button id="noteAddBtn" class="primary">Save Note</button></div>
+            <button id="toggleNewNoteBtn" class="sm primary">+ Note</button>
           </div>
-        </details>
+          <div id="noteTagChips" class="chip-row"></div>
+          <div id="newNoteDrawer" class="hidden" style="display:flex; flex-direction:column; gap:8px; padding-top:6px; border-top:1px solid var(--surface0);">
+            <div style="display:flex; gap:8px;">
+              <input id="noteTitle" type="text" placeholder="Note title" style="flex:1;" />
+              <input id="noteTag" type="text" placeholder="tag" value="note" style="width:110px;" />
+            </div>
+            <textarea id="noteBody" rows="3" placeholder="Note body…"></textarea>
+            <div style="display:flex; justify-content:flex-end; gap:8px;">
+              <button id="cancelNoteBtn" class="sm">Cancel</button>
+              <button id="noteAddBtn" class="sm primary">Save note</button>
+            </div>
+          </div>
+        </div>
+        <div id="noteList" class="page-scroll"></div>
       </div>
-      <div class="card"><div id="noteList" class="msg-list"></div></div>
     </section>
-  </main>
+  </div>
+
+  <!-- MOBILE BOTTOM NAV -->
+  <nav id="mobileNav" class="mobile-nav hidden" aria-label="Mobile navigation">
+    <button class="nav-tab active" data-tab="agents">Agents <span id="mobUnreadAgents" class="pill-count hidden"></span></button>
+    <button class="nav-tab" data-tab="feed">Feed</button>
+    <button class="nav-tab" data-tab="channels">Channels</button>
+    <button class="nav-tab" data-tab="notes">Notes</button>
+  </nav>
+</div>
+
+<!-- NEW MESSAGE / CUSTOM MAILBOX MODAL -->
+<div id="newMsgModal" class="modal-backdrop hidden">
+  <div class="modal-card">
+    <div class="modal-hdr">
+      <h3>Message any mailbox</h3>
+      <span class="spacer"></span>
+      <button id="closeModalBtn" class="ghost sm">×</button>
+    </div>
+    <div>
+      <label class="field-label" for="modalTo">Recipient mailbox</label>
+      <input id="modalTo" type="text" placeholder="e.g. phone, human, agy:kitchen" style="width:100%;" autocomplete="off" />
+    </div>
+    <div id="modalSuggest" class="suggest-list"></div>
+    <div style="display:flex; gap:8px; justify-content:flex-end;">
+      <button id="modalCancelBtn">Cancel</button>
+      <button id="modalOpenBtn" class="primary">Open chat</button>
+    </div>
+  </div>
 </div>
 
 <script>
 (() => {
   const $ = (id) => document.getElementById(id);
+
+  // Persistent auth state
   let token = localStorage.getItem("msgbus_token") || "";
   let sender = localStorage.getItem("msgbus_from") || "human";
-  let activeTab = "mailboxes";
-  let selectedMailbox = "*";
-  let selectedChannel = "general";
+
+  // App state
+  let activeTab = "agents";
+  let mailboxFilter = "live"; // "live" | "unread" | "all"
+  let agentSearchQuery = "";
+  let mailboxes = []; // cached from /api/mailboxes
+  let selectedMailbox = null; // string | null
+  let threadTwoWay = true;
+  let threadUnreadOnly = false;
+  let threadAlertsOnly = false;
+  let threadSearchQuery = "";
+  let threadMessages = [];
   let replyToId = null;
+  let composePriority = "normal";
+
+  let feedFilter = "all"; // "all" | "unread" | "alerts" | "mine"
+  let feedSearchQuery = "";
+
+  let selectedChannel = "general";
+  let selectedNoteTag = "";
+
   let sseAbort = null;
   let lastEventId = 0;
+  let reloadTimer = null;
 
-  function fmtTime(iso) {
-    try { return new Date(iso).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }); }
-    catch { return iso || ""; }
+  const AVATAR_COLORS = [
+    "#cba6f7", "#89b4fa", "#a6e3a1", "#fab387",
+    "#94e2d5", "#f9e2af", "#f5c2e7", "#74c7ec", "#b4befe"
+  ];
+
+  function hashColor(str) {
+    let h = 0;
+    for (let i = 0; i < str.length; i++) h = ((h << 5) - h + str.charCodeAt(i)) | 0;
+    return AVATAR_COLORS[Math.abs(h) % AVATAR_COLORS.length];
+  }
+
+  function splitMailbox(mb) {
+    if (mb.startsWith("agy:")) return { kind: "agent", label: mb.slice(4) };
+    if (mb === "phone") return { kind: "phone", label: "phone" };
+    if (mb === "human") return { kind: "human", label: "human" };
+    const idx = mb.indexOf(":");
+    if (idx > 0) return { kind: mb.slice(0, idx), label: mb.slice(idx + 1) };
+    return { kind: "", label: mb };
+  }
+
+  function avatarInitials(mb) {
+    const { kind, label } = splitMailbox(mb);
+    if (kind === "phone") return "PH";
+    if (kind === "human") return "ME";
+    const parts = label.split(/[-_./]+/).filter(Boolean);
+    if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
+    return label.slice(0, 2).toUpperCase() || "?";
+  }
+
+  function fmtRelTime(iso) {
+    if (!iso) return "";
+    const t = Date.parse(iso);
+    if (!Number.isFinite(t)) return "";
+    const diff = Math.max(0, Math.floor((Date.now() - t) / 1000));
+    if (diff < 45) return "now";
+    if (diff < 3600) return Math.floor(diff / 60) + "m";
+    if (diff < 86400) return Math.floor(diff / 3600) + "h";
+    if (diff < 7 * 86400) return Math.floor(diff / 86400) + "d";
+    return new Date(t).toLocaleDateString([], { month: "short", day: "numeric" });
+  }
+
+  function fmtClock(iso) {
+    try { return new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }); }
+    catch { return ""; }
+  }
+
+  function fmtDayLabel(iso) {
+    try {
+      const d = new Date(iso);
+      const today = new Date();
+      const yest = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
+      const sameDay = (a, b) =>
+        a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+      if (sameDay(d, today)) return "Today";
+      if (sameDay(d, yest)) return "Yesterday";
+      return d.toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" });
+    } catch { return ""; }
   }
 
   function showErr(msg) {
-    const el = $("globalErr");
-    if (!msg) { el.classList.add("hidden"); return; }
-    el.textContent = msg;
-    el.classList.remove("hidden");
+    const wrap = $("globalErrWrap");
+    if (!msg) { wrap.classList.add("hidden"); return; }
+    $("globalErr").textContent = msg;
+    wrap.classList.remove("hidden");
   }
 
   async function api(path, opts = {}) {
@@ -237,11 +793,24 @@
     return data;
   }
 
+  function autoResize(ta) {
+    ta.style.height = "auto";
+    ta.style.height = Math.min(ta.scrollHeight, 150) + "px";
+  }
+
+  function syncMobileChrome() {
+    const inChat = activeTab === "agents" && Boolean(selectedMailbox);
+    $("splitView").classList.toggle("in-chat", inChat);
+    $("shell").classList.toggle("mobile-in-chat", inChat);
+  }
+
   function showAuth(errMsg = "") {
     stopStream();
-    $("appView").classList.add("hidden");
-    $("refreshBtn").classList.add("hidden");
+    $("appBody").classList.add("hidden");
+    $("desktopNav").classList.add("hidden");
+    $("mobileNav").classList.add("hidden");
     $("authView").classList.remove("hidden");
+    $("cancelAuthBtn").classList.toggle("hidden", !token);
     $("tokenInput").value = token;
     $("fromInput").value = sender;
     const errEl = $("authErr");
@@ -251,31 +820,80 @@
 
   function showApp() {
     $("authView").classList.add("hidden");
-    $("appView").classList.remove("hidden");
-    $("refreshBtn").classList.remove("hidden");
+    $("appBody").classList.remove("hidden");
+    $("desktopNav").classList.remove("hidden");
+    $("mobileNav").classList.remove("hidden");
     applyHash();
+    syncMobileChrome();
     refreshAll();
     startStream();
   }
 
   function applyHash() {
     const h = location.hash || "";
-    if (h.startsWith("#mailbox/")) {
-      selectedMailbox = decodeURIComponent(h.slice(9)) || "*";
+    if (h.startsWith("#chat/")) {
+      selectedMailbox = decodeURIComponent(h.slice(6)) || null;
+      switchTab("agents", false);
+      renderMailboxSidebar();
+      updateThreadHeader();
+      if (selectedMailbox) loadThread(true);
+    } else if (h.startsWith("#mailbox/")) {
+      selectedMailbox = decodeURIComponent(h.slice(9)) || null;
+      if (selectedMailbox === "*") selectedMailbox = null;
+      switchTab("agents", false);
+      renderMailboxSidebar();
+      updateThreadHeader();
+      if (selectedMailbox) loadThread(true);
+    } else if (h.startsWith("#msg/")) {
+      const mid = Number(h.slice(5));
+      if (Number.isInteger(mid) && mid > 0) {
+        api("/api/message/" + mid).then((d) => {
+          const m = d.message;
+          if (!m) return;
+          const target = m.sender === sender ? m.recipient : (m.recipient === "phone" || m.recipient === "human" ? m.sender : m.recipient);
+          selectedMailbox = target;
+          switchTab("agents", false);
+          renderMailboxSidebar();
+          updateThreadHeader();
+          loadThread(true);
+        }).catch(() => {});
+      }
+    } else if (h === "" || h === "#") {
+      if (window.innerWidth < 820) {
+        selectedMailbox = null;
+        syncMobileChrome();
+        renderMailboxSidebar();
+      }
     }
   }
 
   function stopStream() {
     if (sseAbort) { sseAbort.abort(); sseAbort = null; }
     $("connDot").className = "dot";
-    $("connLabel").textContent = "disconnected";
+    $("connLabel").textContent = "offline";
+  }
+
+  function scheduleRefresh(which) {
+    if (reloadTimer) clearTimeout(reloadTimer);
+    reloadTimer = setTimeout(() => {
+      reloadTimer = null;
+      if (which === "post") {
+        if (activeTab === "channels") loadChannelsAndFeed();
+        return;
+      }
+      loadMailboxes().then(() => {
+        if (activeTab === "agents" && selectedMailbox) loadThread(false);
+        else if (activeTab === "feed") loadGlobalFeed();
+      });
+    }, 120);
   }
 
   async function startStream() {
     stopStream();
     sseAbort = new AbortController();
     const signal = sseAbort.signal;
-    $("connLabel").textContent = "connecting...";
+    $("connDot").className = "dot warn";
+    $("connLabel").textContent = "connecting…";
     try {
       const headers = { Authorization: "Bearer " + token };
       if (lastEventId > 0) headers["Last-Event-ID"] = String(lastEventId);
@@ -283,7 +901,7 @@
       if (res.status === 401) { showAuth("Invalid token."); return; }
       if (!res.ok || !res.body) throw new Error("HTTP " + res.status);
       $("connDot").className = "dot live";
-      $("connLabel").textContent = "live (" + sender + ")";
+      $("connLabel").textContent = sender;
       const reader = res.body.getReader();
       const dec = new TextDecoder();
       let buf = "";
@@ -296,117 +914,574 @@
           const frame = buf.slice(0, idx);
           buf = buf.slice(idx + 2);
           let ev = "message";
-          let dataLines = [];
           for (const line of frame.split("\n")) {
             if (line.startsWith("id:")) {
               const n = Number(line.slice(3).trim());
               if (n > lastEventId) lastEventId = n;
             } else if (line.startsWith("event:")) ev = line.slice(6).trim();
-            else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
           }
-          if (ev === "message" || ev === "ack" || ev === "presence") loadMailboxesAndMessages();
-          else if (ev === "post") loadChannelsAndFeed();
+          if (ev === "message" || ev === "ack" || ev === "presence" || ev === "requeued") {
+            scheduleRefresh("msg");
+          } else if (ev === "post") {
+            scheduleRefresh("post");
+          }
         }
       }
-    } catch (e) {
+    } catch {
       if (signal.aborted) return;
       $("connDot").className = "dot err";
-      $("connLabel").textContent = "reconnecting...";
+      $("connLabel").textContent = "reconnecting…";
       setTimeout(() => { if (!signal.aborted && token) startStream(); }, 3000);
     }
   }
 
-  async function loadMailboxesAndMessages() {
+  async function loadMailboxes() {
     try {
       showErr("");
-      const mbData = await api("/api/mailboxes");
-      const chips = $("mailboxChips");
-      const dl = $("mailboxSuggestions");
-      chips.textContent = "";
-      dl.textContent = "";
+      const data = await api("/api/mailboxes");
+      mailboxes = data.mailboxes || [];
+      renderMailboxSidebar();
+      updateThreadHeader();
+    } catch (e) {
+      if (e.message !== "unauthorized") showErr(e.message);
+    }
+  }
 
-      const liveMailboxes = (mbData.mailboxes || []).filter((m) => (m.live || 0) > 0);
-      $("liveCountLabel").textContent = liveMailboxes.length
-        ? "(" + liveMailboxes.length + " live)"
-        : "";
+  function renderMailboxSidebar() {
+    const liveList = mailboxes.filter((m) => (m.live || 0) > 0);
+    const unreadList = mailboxes.filter((m) => (m.unread || 0) > 0);
+    const totalUnread = unreadList.reduce((acc, m) => acc + (m.unread || 0), 0);
 
-      const allChip = document.createElement("button");
-      allChip.className = "chip" + (selectedMailbox === "*" ? " active" : "");
-      allChip.textContent = "all";
-      allChip.onclick = () => { selectedMailbox = "*"; loadMailboxesAndMessages(); };
-      chips.appendChild(allChip);
+    $("cntLive").textContent = String(liveList.length);
+    $("cntUnread").textContent = String(unreadList.length);
+    $("cntAll").textContent = String(mailboxes.length);
 
-      for (const m of mbData.mailboxes || []) {
-        const opt = document.createElement("option");
-        opt.value = m.mailbox;
-        dl.appendChild(opt);
+    for (const id of ["navUnreadAgents", "mobUnreadAgents"]) {
+      const el = $(id);
+      if (totalUnread > 0) {
+        el.textContent = String(totalUnread);
+        el.classList.remove("hidden");
+      } else {
+        el.classList.add("hidden");
+      }
+    }
 
-        const c = document.createElement("button");
-        c.className = "chip" + (selectedMailbox === m.mailbox ? " active" : "");
-        if ((m.live || 0) > 0) {
-          const d = document.createElement("span");
-          d.className = "live-dot";
-          d.title = "Live: " + (m.listeners || []).join(", ");
-          c.appendChild(d);
-          c.title = "Live: " + (m.listeners || []).join(", ");
-        }
-        c.appendChild(document.createTextNode(m.mailbox));
-        if (m.unread > 0) {
-          const b = document.createElement("span");
-          b.className = "badge unread";
-          b.textContent = String(m.unread);
-          c.appendChild(b);
-        }
-        c.onclick = () => {
-          selectedMailbox = m.mailbox;
-          if (!$("sendTo").value.trim()) $("sendTo").value = m.mailbox;
-          loadMailboxesAndMessages();
-        };
-        chips.appendChild(c);
+    // Quick picks in desktop empty state
+    const qp = $("quickPicks");
+    qp.textContent = "";
+    $("emptySubtitle").textContent = liveList.length
+      ? liveList.length + " live agent" + (liveList.length === 1 ? "" : "s") + " listening right now."
+      : "No live agents connected right now — switch to All or click + New.";
+    for (const m of liveList.slice(0, 6)) {
+      const b = document.createElement("button");
+      b.className = "quick-pick";
+      const d = document.createElement("span");
+      d.className = "dot live";
+      b.appendChild(d);
+      b.appendChild(document.createTextNode(splitMailbox(m.mailbox).label));
+      b.onclick = () => selectMailbox(m.mailbox);
+      qp.appendChild(b);
+    }
+
+    // Apply search + filter
+    const q = agentSearchQuery.trim().toLowerCase();
+    let pool;
+    if (q) {
+      // Searching searches ALL mailboxes (live first) so you can always find an archived one too
+      pool = mailboxes.filter((m) => {
+        const hay = [
+          m.mailbox,
+          splitMailbox(m.mailbox).label,
+          m.desc || "",
+          m.last_preview || "",
+          (m.listeners || []).join(" "),
+        ].join(" ").toLowerCase();
+        return hay.includes(q);
+      });
+    } else if (mailboxFilter === "live") {
+      pool = liveList;
+    } else if (mailboxFilter === "unread") {
+      pool = unreadList;
+    } else {
+      pool = mailboxes;
+    }
+
+    const listEl = $("agentList");
+    listEl.textContent = "";
+
+    if (!pool.length) {
+      const box = document.createElement("div");
+      box.className = "empty-box";
+      const txt = document.createElement("div");
+      if (q) txt.textContent = 'No mailboxes match "' + agentSearchQuery.trim() + '".';
+      else if (mailboxFilter === "live") txt.textContent = "No live agents connected right now.";
+      else if (mailboxFilter === "unread") txt.textContent = "All caught up — zero unread messages.";
+      else txt.textContent = "No mailboxes yet.";
+      box.appendChild(txt);
+      if (!q && mailboxFilter === "live" && mailboxes.length > 0) {
+        const btn = document.createElement("button");
+        btn.className = "sm";
+        btn.textContent = "Show all (" + mailboxes.length + ")";
+        btn.onclick = () => setMailboxFilter("all");
+        box.appendChild(btn);
+      }
+      listEl.appendChild(box);
+      return;
+    }
+
+    const liveItems = pool.filter((m) => (m.live || 0) > 0);
+    const offlineItems = pool.filter((m) => (m.live || 0) === 0);
+
+    const appendSection = (title, items, isInactive) => {
+      if (!items.length) return;
+      if (title) {
+        const hdr = document.createElement("div");
+        hdr.className = "section-hdr";
+        hdr.textContent = title + " (" + items.length + ")";
+        listEl.appendChild(hdr);
+      }
+      for (const m of items) {
+        listEl.appendChild(buildAgentRow(m, isInactive));
+      }
+    };
+
+    if (mailboxFilter === "live" && !q) {
+      appendSection("", liveItems, false);
+    } else {
+      appendSection(liveItems.length ? "Live now" : "", liveItems, false);
+      appendSection(offlineItems.length ? "Inactive / History" : "", offlineItems, true);
+    }
+  }
+
+  function buildAgentRow(m, isInactive) {
+    const row = document.createElement("button");
+    row.type = "button";
+    row.className =
+      "agent-row" +
+      (selectedMailbox === m.mailbox ? " selected" : "") +
+      (isInactive ? " inactive" : "");
+
+    const av = document.createElement("div");
+    av.className = "avatar";
+    av.style.background = hashColor(m.mailbox);
+    av.textContent = avatarInitials(m.mailbox);
+    if ((m.live || 0) > 0) {
+      const ld = document.createElement("span");
+      ld.className = "avatar-live";
+      av.appendChild(ld);
+    }
+    row.appendChild(av);
+
+    const meta = document.createElement("div");
+    meta.className = "agent-meta";
+
+    const top = document.createElement("div");
+    top.className = "agent-top";
+    const { kind, label } = splitMailbox(m.mailbox);
+    const nameEl = document.createElement("span");
+    nameEl.className = "agent-name";
+    nameEl.textContent = label;
+    top.appendChild(nameEl);
+
+    if (kind && kind !== "agent") {
+      const tag = document.createElement("span");
+      tag.className = "kind-tag";
+      tag.textContent = kind;
+      top.appendChild(tag);
+    }
+
+    const timeEl = document.createElement("span");
+    timeEl.className = "agent-time";
+    timeEl.textContent = fmtRelTime(m.last_at);
+    top.appendChild(timeEl);
+    meta.appendChild(top);
+
+    if (m.desc) {
+      const descEl = document.createElement("div");
+      descEl.className = "agent-desc";
+      descEl.textContent = m.desc;
+      meta.appendChild(descEl);
+    }
+
+    const prevRow = document.createElement("div");
+    prevRow.className = "agent-preview-row";
+    const prev = document.createElement("span");
+    if (m.last_preview) {
+      prev.className = "agent-preview";
+      const prefix = m.last_sender === sender ? "You: " : (m.last_sender && m.last_sender !== m.mailbox ? splitMailbox(m.last_sender).label + ": " : "");
+      prev.textContent = prefix + m.last_preview;
+    } else {
+      prev.className = "agent-preview empty";
+      prev.textContent = (m.live || 0) > 0 ? "Listening · no messages yet" : "No messages";
+    }
+    prevRow.appendChild(prev);
+
+    if ((m.unread || 0) > 0) {
+      const badge = document.createElement("span");
+      badge.className = "unread-badge";
+      badge.textContent = String(m.unread);
+      prevRow.appendChild(badge);
+    }
+    meta.appendChild(prevRow);
+
+    row.appendChild(meta);
+    row.onclick = () => selectMailbox(m.mailbox);
+    return row;
+  }
+
+  function setMailboxFilter(f) {
+    mailboxFilter = f;
+    document.querySelectorAll(".seg-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.mfilter === f);
+    });
+    renderMailboxSidebar();
+  }
+
+  function selectMailbox(mb) {
+    selectedMailbox = mb;
+    replyToId = null;
+    $("replyStrip").classList.add("hidden");
+    setComposePriority(mb === "phone" ? "ping" : "normal");
+
+    const targetHash = "#chat/" + encodeURIComponent(mb);
+    if (location.hash !== targetHash) {
+      try { history.pushState(null, "", targetHash); } catch { location.hash = targetHash; }
+    }
+
+    syncMobileChrome();
+    renderMailboxSidebar();
+    updateThreadHeader();
+    loadThread(true);
+    $("sendBody").placeholder = "Message " + splitMailbox(mb).label + "…";
+    if (window.innerWidth >= 820) $("sendBody").focus();
+  }
+
+  function updateThreadHeader() {
+    if (!selectedMailbox) {
+      $("threadEmpty").classList.remove("hidden");
+      $("threadActive").classList.add("hidden");
+      return;
+    }
+    $("threadEmpty").classList.add("hidden");
+    $("threadActive").classList.remove("hidden");
+
+    const info = mailboxes.find((m) => m.mailbox === selectedMailbox) || {
+      mailbox: selectedMailbox, live: 0, unread: 0, listeners: [], desc: ""
+    };
+    const { label } = splitMailbox(selectedMailbox);
+
+    const av = $("threadAvatar");
+    av.style.background = hashColor(selectedMailbox);
+    av.textContent = avatarInitials(selectedMailbox);
+
+    $("threadName").textContent = label;
+    const st = $("threadStatus");
+    st.textContent = "";
+    const d = document.createElement("span");
+    d.className = "dot" + ((info.live || 0) > 0 ? " live" : " warn");
+    st.appendChild(d);
+    if ((info.live || 0) > 0) {
+      st.className = "status-pill live";
+      st.appendChild(document.createTextNode("Live"));
+    } else {
+      st.className = "status-pill offline";
+      st.appendChild(document.createTextNode("Offline · queues"));
+    }
+
+    const subParts = [selectedMailbox];
+    if (info.desc) subParts.push(info.desc);
+    $("threadSub").textContent = subParts.join(" · ");
+
+    $("markAllReadBtn").classList.toggle("hidden", !(info.unread > 0));
+  }
+
+  async function loadThread(scrollToBottom) {
+    if (!selectedMailbox) return;
+    try {
+      const qs = new URLSearchParams();
+      if (threadTwoWay) qs.set("participant", selectedMailbox);
+      else qs.set("mailbox", selectedMailbox);
+      qs.set("limit", "100");
+      if (threadUnreadOnly) qs.set("unread", "1");
+      if (threadAlertsOnly) qs.set("priority", "ping,ring");
+      if (threadSearchQuery.trim()) qs.set("q", threadSearchQuery.trim());
+
+      const data = await api("/api/inbox?" + qs.toString());
+      threadMessages = data.messages || [];
+      renderThreadMessages(scrollToBottom);
+    } catch (e) {
+      if (e.message !== "unauthorized") showErr(e.message);
+    }
+  }
+
+  function renderThreadMessages(forceScroll) {
+    const scroller = $("threadMessages");
+    const wasNearBottom =
+      scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 90;
+
+    scroller.textContent = "";
+    const targetMsgId = location.hash.startsWith("#msg/") ? Number(location.hash.slice(5)) : null;
+
+    if (!threadMessages.length) {
+      const box = document.createElement("div");
+      box.className = "empty-box";
+      box.textContent = threadSearchQuery.trim() || threadUnreadOnly || threadAlertsOnly
+        ? "No matching messages in this chat."
+        : "No messages yet — say hi below!";
+      scroller.appendChild(box);
+      return;
+    }
+
+    let lastDay = "";
+    for (const m of threadMessages) {
+      if (m.id > lastEventId) lastEventId = m.id;
+      const day = fmtDayLabel(m.created_at);
+      if (day && day !== lastDay) {
+        lastDay = day;
+        const div = document.createElement("div");
+        div.className = "date-divider";
+        div.textContent = day;
+        scroller.appendChild(div);
       }
 
-      const q = selectedMailbox === "*" ? "?mailbox=*&limit=80" : ("?mailbox=" + encodeURIComponent(selectedMailbox) + "&limit=80");
-      const msgData = await api("/api/inbox" + q);
-      const list = $("messageList");
-      list.textContent = "";
-      const msgs = (msgData.messages || []).slice().reverse();
-      const targetMsgId = location.hash.startsWith("#msg/") ? Number(location.hash.slice(5)) : null;
+      const isMine = m.sender === sender && m.recipient === selectedMailbox;
+      const isUnread = m.state === "stored" || m.state === "handed_over";
 
+      const wrap = document.createElement("div");
+      wrap.className = "bubble-wrap " + (isMine ? "mine" : "theirs");
+
+      const bubble = document.createElement("div");
+      bubble.className =
+        "bubble" +
+        (isUnread ? " unread" : "") +
+        (targetMsgId === m.id ? " highlight" : "");
+
+      const head = document.createElement("div");
+      head.className = "msg-head";
+
+      if (m.priority && m.priority !== "normal") {
+        const p = document.createElement("span");
+        p.className = "prio-pill prio-" + m.priority;
+        p.textContent = m.priority;
+        head.appendChild(p);
+      }
+
+      if (isMine) {
+        const who = document.createElement("span");
+        who.textContent = "You";
+        who.style.fontWeight = "600";
+        who.style.color = "var(--mauve)";
+        head.appendChild(who);
+      } else {
+        const fromBtn = document.createElement("button");
+        fromBtn.type = "button";
+        fromBtn.className = "route-btn";
+        fromBtn.textContent = splitMailbox(m.sender).label;
+        fromBtn.title = m.sender;
+        fromBtn.onclick = () => selectMailbox(m.sender);
+        head.appendChild(fromBtn);
+
+        if (m.recipient !== sender && m.recipient !== selectedMailbox) {
+          head.appendChild(document.createTextNode("→"));
+          const toBtn = document.createElement("button");
+          toBtn.type = "button";
+          toBtn.className = "route-btn";
+          toBtn.textContent = splitMailbox(m.recipient).label;
+          toBtn.title = m.recipient;
+          toBtn.onclick = () => selectMailbox(m.recipient);
+          head.appendChild(toBtn);
+        } else if (m.sender === selectedMailbox) {
+          const arrow = document.createElement("span");
+          arrow.textContent = "→ " + splitMailbox(m.recipient).label;
+          head.appendChild(arrow);
+        }
+      }
+
+      if (m.reply_to) {
+        const rt = document.createElement("span");
+        rt.textContent = "↩ #" + m.reply_to;
+        head.appendChild(rt);
+      }
+      bubble.appendChild(head);
+
+      if (m.title) {
+        const t = document.createElement("div");
+        t.className = "msg-title";
+        t.textContent = m.title;
+        bubble.appendChild(t);
+      }
+
+      const body = document.createElement("div");
+      const isLong = m.body.length > 520 || m.body.split("\n").length > 11;
+      body.className = "msg-body" + (isLong ? " clamped" : "");
+      body.textContent = m.body;
+      bubble.appendChild(body);
+
+      if (isLong) {
+        const exp = document.createElement("button");
+        exp.type = "button";
+        exp.className = "expand-btn";
+        exp.textContent = "Show full message";
+        exp.onclick = () => {
+          const clamped = body.classList.toggle("clamped");
+          exp.textContent = clamped ? "Show full message" : "Show less";
+        };
+        bubble.appendChild(exp);
+      }
+
+      const foot = document.createElement("div");
+      foot.className = "msg-foot";
+      const stateIcon = m.state === "acked" ? "✓✓ acked" : (m.state === "read" ? "✓ read" : m.state);
+      foot.appendChild(document.createTextNode("#" + m.id + " · " + fmtClock(m.created_at) + " · " + stateIcon));
+
+      const acts = document.createElement("div");
+      acts.className = "msg-actions";
+
+      const replyBtn = document.createElement("button");
+      replyBtn.type = "button";
+      replyBtn.className = "ghost";
+      replyBtn.textContent = "Reply";
+      replyBtn.onclick = () => {
+        replyToId = m.id;
+        $("replyText").textContent = "Replying to #" + m.id + (m.title ? " · " + m.title : "");
+        $("replyStrip").classList.remove("hidden");
+        $("sendBody").focus();
+      };
+      acts.appendChild(replyBtn);
+
+      if (m.state !== "acked") {
+        const ackBtn = document.createElement("button");
+        ackBtn.type = "button";
+        ackBtn.className = "ghost";
+        ackBtn.textContent = "Ack";
+        ackBtn.onclick = async () => {
+          await api("/api/ack", { method: "POST", json: { ids: [m.id], state: "acked", as: sender } });
+          loadMailboxes();
+          loadThread(false);
+        };
+        acts.appendChild(ackBtn);
+      }
+
+      const copyBtn = document.createElement("button");
+      copyBtn.type = "button";
+      copyBtn.className = "ghost";
+      copyBtn.textContent = "Copy";
+      copyBtn.onclick = async () => {
+        try {
+          await navigator.clipboard.writeText(m.body);
+          copyBtn.textContent = "Copied";
+          setTimeout(() => { copyBtn.textContent = "Copy"; }, 1200);
+        } catch {}
+      };
+      acts.appendChild(copyBtn);
+
+      foot.appendChild(acts);
+      bubble.appendChild(foot);
+      wrap.appendChild(bubble);
+      scroller.appendChild(wrap);
+    }
+
+    if (forceScroll || wasNearBottom) {
+      scroller.scrollTop = scroller.scrollHeight;
+    }
+  }
+
+  function setComposePriority(p) {
+    composePriority = p;
+    document.querySelectorAll(".prio-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.prio === p);
+    });
+  }
+
+  async function sendCurrentMessage() {
+    if (!selectedMailbox) return;
+    const body = $("sendBody").value.trim();
+    const title = $("sendTitle").value.trim();
+    if (!body) return;
+    $("sendBtn").disabled = true;
+    try {
+      await api("/api/send", {
+        method: "POST",
+        json: {
+          from: sender,
+          to: selectedMailbox,
+          title,
+          body,
+          priority: composePriority,
+          reply_to: replyToId,
+        },
+      });
+      $("sendBody").value = "";
+      autoResize($("sendBody"));
+      $("sendTitle").value = "";
+      $("sendTitle").classList.add("hidden");
+      replyToId = null;
+      $("replyStrip").classList.add("hidden");
+      await loadMailboxes();
+      await loadThread(true);
+    } catch (e) {
+      if (e.message !== "unauthorized") showErr(e.message);
+    } finally {
+      $("sendBtn").disabled = false;
+    }
+  }
+
+  // GLOBAL FEED TAB
+  async function loadGlobalFeed() {
+    try {
+      const qs = new URLSearchParams({ mailbox: "*", limit: "100" });
+      if (feedFilter === "unread") qs.set("unread", "1");
+      if (feedFilter === "alerts") qs.set("priority", "ping,ring");
+      if (feedSearchQuery.trim()) qs.set("q", feedSearchQuery.trim());
+      const data = await api("/api/inbox?" + qs.toString());
+      let msgs = (data.messages || []).slice().reverse();
+      if (feedFilter === "mine") msgs = msgs.filter((m) => m.sender === sender);
+
+      $("feedCount").textContent = msgs.length + " message" + (msgs.length === 1 ? "" : "s");
+      const list = $("globalFeedList");
+      list.textContent = "";
       if (!msgs.length) {
-        const empty = document.createElement("div");
-        empty.className = "muted";
-        empty.textContent = "No messages yet.";
-        list.appendChild(empty);
+        const box = document.createElement("div");
+        box.className = "empty-box";
+        box.textContent = "No matching messages.";
+        list.appendChild(box);
         return;
       }
 
       for (const m of msgs) {
-        if (m.id > lastEventId) lastEventId = m.id;
-        const card = document.createElement("div");
         const isUnread = m.state === "stored" || m.state === "handed_over";
-        card.className = "msg" + (isUnread ? " unread" : "") + (targetMsgId === m.id ? " highlight" : "");
+        const card = document.createElement("div");
+        card.className = "feed-card" + (isUnread ? " unread" : "");
 
-        const meta = document.createElement("div");
-        meta.className = "msg-meta";
-        const prio = document.createElement("span");
-        prio.className = "prio prio-" + (m.priority || "normal");
-        prio.textContent = m.priority || "normal";
-        meta.appendChild(prio);
-
-        const route = document.createElement("strong");
-        route.style.color = "var(--blue)";
-        route.textContent = m.sender + " -> " + m.recipient;
-        meta.appendChild(route);
-
-        const idTag = document.createElement("span");
-        idTag.textContent = "#" + m.id + " · " + fmtTime(m.created_at) + " · " + m.state;
-        meta.appendChild(idTag);
-        if (m.reply_to) {
-          const rt = document.createElement("span");
-          rt.textContent = "reply to #" + m.reply_to;
-          meta.appendChild(rt);
+        const head = document.createElement("div");
+        head.className = "msg-head";
+        if (m.priority && m.priority !== "normal") {
+          const p = document.createElement("span");
+          p.className = "prio-pill prio-" + m.priority;
+          p.textContent = m.priority;
+          head.appendChild(p);
         }
-        card.appendChild(meta);
+        const fromB = document.createElement("button");
+        fromB.type = "button";
+        fromB.className = "route-btn";
+        fromB.textContent = splitMailbox(m.sender).label;
+        fromB.title = m.sender;
+        fromB.onclick = () => { switchTab("agents"); selectMailbox(m.sender); };
+        head.appendChild(fromB);
+        head.appendChild(document.createTextNode("→"));
+        const toB = document.createElement("button");
+        toB.type = "button";
+        toB.className = "route-btn";
+        toB.textContent = splitMailbox(m.recipient).label;
+        toB.title = m.recipient;
+        toB.onclick = () => { switchTab("agents"); selectMailbox(m.recipient); };
+        head.appendChild(toB);
+
+        const ts = document.createElement("span");
+        ts.style.marginLeft = "auto";
+        ts.textContent = "#" + m.id + " · " + fmtRelTime(m.created_at) + " · " + m.state;
+        head.appendChild(ts);
+        card.appendChild(head);
 
         if (m.title) {
           const t = document.createElement("div");
@@ -414,38 +1489,10 @@
           t.textContent = m.title;
           card.appendChild(t);
         }
-
         const body = document.createElement("div");
-        body.className = "msg-body";
+        body.className = "msg-body" + (m.body.length > 400 ? " clamped" : "");
         body.textContent = m.body;
         card.appendChild(body);
-
-        const actions = document.createElement("div");
-        actions.className = "row";
-        const replyBtn = document.createElement("button");
-        replyBtn.className = "small";
-        replyBtn.textContent = "Reply";
-        replyBtn.onclick = () => {
-          replyToId = m.id;
-          $("sendTo").value = m.sender;
-          $("replyBanner").textContent = "Replying to #" + m.id + " (" + m.sender + ")";
-          $("replyBanner").classList.remove("hidden");
-          $("clearReplyBtn").classList.remove("hidden");
-          $("sendBody").focus();
-        };
-        actions.appendChild(replyBtn);
-
-        if (m.state !== "acked") {
-          const ackBtn = document.createElement("button");
-          ackBtn.className = "small";
-          ackBtn.textContent = isUnread ? "Mark read / Ack" : "Ack";
-          ackBtn.onclick = async () => {
-            await api("/api/ack", { method: "POST", json: { ids: [m.id], state: "acked", as: sender } });
-            loadMailboxesAndMessages();
-          };
-          actions.appendChild(ackBtn);
-        }
-        card.appendChild(actions);
         list.appendChild(card);
       }
     } catch (e) {
@@ -453,6 +1500,7 @@
     }
   }
 
+  // CHANNELS TAB
   async function loadChannelsAndFeed() {
     try {
       const chData = await api("/api/channels");
@@ -462,69 +1510,101 @@
       if (!names.includes(selectedChannel)) names.unshift(selectedChannel);
       for (const ch of names) {
         const c = document.createElement("button");
-        c.className = "chip" + (selectedChannel === ch ? " active" : "");
+        c.type = "button";
+        c.className = "chip-toggle" + (selectedChannel === ch ? " active" : "");
         c.textContent = "#" + ch;
         c.onclick = () => { selectedChannel = ch; $("postChannel").value = ch; loadChannelsAndFeed(); };
         chips.appendChild(c);
       }
+
       const feed = await api("/api/feed?channel=" + encodeURIComponent(selectedChannel) + "&limit=80");
-      const list = $("feedList");
+      const list = $("channelFeedList");
       list.textContent = "";
-      const posts = (feed.posts || []).slice().reverse();
+      const posts = feed.posts || [];
       if (!posts.length) {
-        const empty = document.createElement("div");
-        empty.className = "muted";
-        empty.textContent = "No posts in #" + selectedChannel + ".";
-        list.appendChild(empty);
+        const box = document.createElement("div");
+        box.className = "empty-box";
+        box.textContent = "No posts in #" + selectedChannel + " yet.";
+        list.appendChild(box);
         return;
       }
       for (const p of posts) {
         const card = document.createElement("div");
-        card.className = "msg";
-        const meta = document.createElement("div");
-        meta.className = "msg-meta";
+        card.className = "feed-card";
+        const head = document.createElement("div");
+        head.className = "msg-head";
         const who = document.createElement("strong");
         who.style.color = "var(--green)";
         who.textContent = p.sender;
-        meta.appendChild(who);
-        meta.appendChild(document.createTextNode(" #" + p.id + " · " + fmtTime(p.created_at)));
-        card.appendChild(meta);
+        head.appendChild(who);
+        head.appendChild(document.createTextNode("#" + p.id + " · " + fmtRelTime(p.created_at)));
+        card.appendChild(head);
         const body = document.createElement("div");
         body.className = "msg-body";
         body.textContent = p.body;
         card.appendChild(body);
         list.appendChild(card);
       }
+      list.scrollTop = list.scrollHeight;
     } catch (e) {
       if (e.message !== "unauthorized") showErr(e.message);
     }
   }
 
+  // NOTES TAB
   async function loadNotes() {
     try {
+      const qs = new URLSearchParams();
       const q = $("noteSearch").value.trim();
-      const data = await api("/api/notes" + (q ? ("?q=" + encodeURIComponent(q)) : ""));
+      if (q) qs.set("q", q);
+      if (selectedNoteTag) qs.set("tag", selectedNoteTag);
+      const data = await api("/api/notes" + (qs.toString() ? "?" + qs.toString() : ""));
+      const notes = data.notes || [];
+
+      // Refresh tag filter chips when unfiltered by tag
+      if (!selectedNoteTag) {
+        const tags = [...new Set(notes.map((n) => n.tag).filter(Boolean))].sort();
+        const row = $("noteTagChips");
+        row.textContent = "";
+        if (tags.length) {
+          const allB = document.createElement("button");
+          allB.type = "button";
+          allB.className = "chip-toggle active";
+          allB.textContent = "All tags";
+          allB.onclick = () => { selectedNoteTag = ""; loadNotes(); };
+          row.appendChild(allB);
+          for (const t of tags) {
+            const b = document.createElement("button");
+            b.type = "button";
+            b.className = "chip-toggle";
+            b.textContent = "#" + t;
+            b.onclick = () => { selectedNoteTag = t; updateNoteTagActive(); loadNotes(); };
+            row.appendChild(b);
+          }
+        }
+      }
+
       const list = $("noteList");
       list.textContent = "";
-      const notes = data.notes || [];
       if (!notes.length) {
-        const empty = document.createElement("div");
-        empty.className = "muted";
-        empty.textContent = "No notes found.";
-        list.appendChild(empty);
+        const box = document.createElement("div");
+        box.className = "empty-box";
+        box.textContent = "No notes found.";
+        list.appendChild(box);
         return;
       }
       for (const n of notes) {
         const card = document.createElement("div");
-        card.className = "msg";
-        const meta = document.createElement("div");
-        meta.className = "msg-meta";
+        card.className = "feed-card";
+        const head = document.createElement("div");
+        head.className = "msg-head";
         const tag = document.createElement("span");
-        tag.className = "prio prio-normal";
-        tag.textContent = n.tag;
-        meta.appendChild(tag);
-        meta.appendChild(document.createTextNode(n.author + " · #" + n.id + " · " + fmtTime(n.created_at)));
-        card.appendChild(meta);
+        tag.className = "kind-tag";
+        tag.style.color = "var(--mauve)";
+        tag.textContent = "#" + n.tag;
+        head.appendChild(tag);
+        head.appendChild(document.createTextNode(n.author + " · #" + n.id + " · " + fmtRelTime(n.created_at)));
+        card.appendChild(head);
         const title = document.createElement("div");
         title.className = "msg-title";
         title.textContent = n.title;
@@ -540,25 +1620,257 @@
     }
   }
 
-  function refreshAll() {
-    if (activeTab === "mailboxes") loadMailboxesAndMessages();
-    else if (activeTab === "channels") loadChannelsAndFeed();
-    else loadNotes();
+  function updateNoteTagActive() {
+    document.querySelectorAll("#noteTagChips .chip-toggle").forEach((b) => {
+      const isAll = b.textContent === "All tags";
+      b.classList.toggle("active", isAll ? !selectedNoteTag : b.textContent === "#" + selectedNoteTag);
+    });
   }
 
-  document.querySelectorAll(".tab").forEach((btn) => {
-    btn.onclick = () => {
-      activeTab = btn.dataset.tab;
-      document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("active", b === btn));
-      ["mailboxes", "channels", "notes"].forEach((t) => {
-        $("tab-" + t).classList.toggle("hidden", t !== activeTab);
-      });
-      refreshAll();
-    };
+  function switchTab(tab, doRefresh = true) {
+    activeTab = tab;
+    document.querySelectorAll(".nav-tab").forEach((b) => {
+      b.classList.toggle("active", b.dataset.tab === tab);
+    });
+    for (const t of ["agents", "feed", "channels", "notes"]) {
+      $("tab-" + t).classList.toggle("hidden", t !== tab);
+    }
+    syncMobileChrome();
+    if (doRefresh) refreshAll();
+  }
+
+  function refreshAll() {
+    if (activeTab === "agents") {
+      loadMailboxes().then(() => { if (selectedMailbox) loadThread(false); });
+    } else if (activeTab === "feed") {
+      loadGlobalFeed();
+    } else if (activeTab === "channels") {
+      loadChannelsAndFeed();
+    } else {
+      loadNotes();
+    }
+  }
+
+  // Modal for messaging any mailbox (including offline/new)
+  function openNewMsgModal() {
+    $("modalTo").value = "";
+    renderModalSuggestions("");
+    $("newMsgModal").classList.remove("hidden");
+    $("modalTo").focus();
+  }
+
+  function closeNewMsgModal() {
+    $("newMsgModal").classList.add("hidden");
+  }
+
+  function renderModalSuggestions(filter) {
+    const q = filter.trim().toLowerCase();
+    const wrap = $("modalSuggest");
+    wrap.textContent = "";
+    const candidates = new Map();
+    for (const m of mailboxes) candidates.set(m.mailbox, m);
+    for (const preset of ["phone", "human"]) {
+      if (!candidates.has(preset)) candidates.set(preset, { mailbox: preset, live: 0 });
+    }
+    const items = [...candidates.values()].filter((m) =>
+      !q || m.mailbox.toLowerCase().includes(q) || (m.desc || "").toLowerCase().includes(q)
+    );
+    for (const m of items.slice(0, 12)) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "chip-toggle";
+      if ((m.live || 0) > 0) {
+        const d = document.createElement("span");
+        d.className = "dot live";
+        b.appendChild(d);
+      }
+      b.appendChild(document.createTextNode(m.mailbox));
+      b.onclick = () => {
+        closeNewMsgModal();
+        selectMailbox(m.mailbox);
+      };
+      wrap.appendChild(b);
+    }
+  }
+
+  // Wire UI events
+  document.querySelectorAll(".nav-tab").forEach((b) => {
+    b.onclick = () => switchTab(b.dataset.tab);
   });
 
+  document.querySelectorAll(".seg-btn").forEach((b) => {
+    b.onclick = () => setMailboxFilter(b.dataset.mfilter);
+  });
+
+  $("agentSearch").oninput = (e) => {
+    agentSearchQuery = e.target.value;
+    $("agentSearchClear").classList.toggle("hidden", !agentSearchQuery);
+    renderMailboxSidebar();
+  };
+  $("agentSearchClear").onclick = () => {
+    agentSearchQuery = "";
+    $("agentSearch").value = "";
+    $("agentSearchClear").classList.add("hidden");
+    renderMailboxSidebar();
+    $("agentSearch").focus();
+  };
+
+  $("backBtn").onclick = () => {
+    selectedMailbox = null;
+    try { history.pushState(null, "", "#"); } catch { location.hash = ""; }
+    syncMobileChrome();
+    renderMailboxSidebar();
+  };
+
+  $("threadSearchToggle").onclick = () => {
+    const bar = $("threadFilterBar");
+    const opening = bar.classList.toggle("hidden") === false;
+    $("threadSearchToggle").classList.toggle("active", opening);
+    if (opening) $("threadSearch").focus();
+  };
+
+  let threadSearchTimer = null;
+  $("threadSearch").oninput = (e) => {
+    threadSearchQuery = e.target.value;
+    if (threadSearchTimer) clearTimeout(threadSearchTimer);
+    threadSearchTimer = setTimeout(() => loadThread(false), 180);
+  };
+  $("threadScopeBtn").onclick = () => {
+    threadTwoWay = !threadTwoWay;
+    $("threadScopeBtn").classList.toggle("active", threadTwoWay);
+    $("threadScopeBtn").textContent = threadTwoWay ? "Two-way" : "Inbox only";
+    loadThread(false);
+  };
+  $("threadUnreadBtn").onclick = () => {
+    threadUnreadOnly = !threadUnreadOnly;
+    $("threadUnreadBtn").classList.toggle("active", threadUnreadOnly);
+    loadThread(false);
+  };
+  $("threadAlertsBtn").onclick = () => {
+    threadAlertsOnly = !threadAlertsOnly;
+    $("threadAlertsBtn").classList.toggle("active", threadAlertsOnly);
+    loadThread(false);
+  };
+
+  $("markAllReadBtn").onclick = async () => {
+    if (!selectedMailbox) return;
+    const ids = threadMessages
+      .filter((m) => m.recipient === selectedMailbox && (m.state === "stored" || m.state === "handed_over"))
+      .map((m) => m.id);
+    if (ids.length) {
+      await api("/api/ack", { method: "POST", json: { ids, state: "read", as: sender } });
+    } else {
+      await api("/api/inbox?mailbox=" + encodeURIComponent(selectedMailbox) + "&unread=1&mark_read=1&limit=200");
+    }
+    await loadMailboxes();
+    await loadThread(false);
+  };
+
+  document.querySelectorAll(".prio-btn").forEach((b) => {
+    b.onclick = () => setComposePriority(b.dataset.prio);
+  });
+  $("toggleTitleBtn").onclick = () => {
+    const el = $("sendTitle");
+    const open = el.classList.toggle("hidden") === false;
+    if (open) el.focus();
+  };
+  $("clearReplyBtn").onclick = () => {
+    replyToId = null;
+    $("replyStrip").classList.add("hidden");
+  };
+  $("sendBody").oninput = (e) => autoResize(e.target);
+  $("sendBody").onkeydown = (e) => {
+    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+      e.preventDefault();
+      sendCurrentMessage();
+    }
+  };
+  $("sendBtn").onclick = () => sendCurrentMessage();
+
+  // Feed events
+  document.querySelectorAll("#tab-feed [data-ffilter]").forEach((b) => {
+    b.onclick = () => {
+      feedFilter = b.dataset.ffilter;
+      document.querySelectorAll("#tab-feed [data-ffilter]").forEach((x) => {
+        x.classList.toggle("active", x === b);
+      });
+      loadGlobalFeed();
+    };
+  });
+  let feedTimer = null;
+  $("feedSearch").oninput = (e) => {
+    feedSearchQuery = e.target.value;
+    if (feedTimer) clearTimeout(feedTimer);
+    feedTimer = setTimeout(() => loadGlobalFeed(), 180);
+  };
+
+  // Channel events
+  $("postBody").oninput = (e) => autoResize(e.target);
+  $("postBtn").onclick = async () => {
+    const channel = $("postChannel").value.trim() || "general";
+    const body = $("postBody").value.trim();
+    if (!body) return;
+    try {
+      await api("/api/post", { method: "POST", json: { channel, from: sender, body } });
+      $("postBody").value = "";
+      autoResize($("postBody"));
+      selectedChannel = channel;
+      loadChannelsAndFeed();
+    } catch (e) {
+      if (e.message !== "unauthorized") showErr(e.message);
+    }
+  };
+
+  // Notes events
+  let noteTimer = null;
+  $("noteSearch").oninput = () => {
+    if (noteTimer) clearTimeout(noteTimer);
+    noteTimer = setTimeout(() => loadNotes(), 200);
+  };
+  $("toggleNewNoteBtn").onclick = () => {
+    const open = $("newNoteDrawer").classList.toggle("hidden") === false;
+    if (open) $("noteTitle").focus();
+  };
+  $("cancelNoteBtn").onclick = () => $("newNoteDrawer").classList.add("hidden");
+  $("noteAddBtn").onclick = async () => {
+    const title = $("noteTitle").value.trim();
+    const tag = $("noteTag").value.trim() || "note";
+    const body = $("noteBody").value.trim();
+    if (!title || !body) return;
+    try {
+      await api("/api/note", { method: "POST", json: { title, tag, author: sender, body } });
+      $("noteTitle").value = "";
+      $("noteBody").value = "";
+      $("newNoteDrawer").classList.add("hidden");
+      selectedNoteTag = "";
+      loadNotes();
+    } catch (e) {
+      if (e.message !== "unauthorized") showErr(e.message);
+    }
+  };
+
+  // Modal events
+  $("newMsgBtn").onclick = () => openNewMsgModal();
+  $("closeModalBtn").onclick = () => closeNewMsgModal();
+  $("modalCancelBtn").onclick = () => closeNewMsgModal();
+  $("newMsgModal").onclick = (e) => { if (e.target === $("newMsgModal")) closeNewMsgModal(); };
+  $("modalTo").oninput = (e) => renderModalSuggestions(e.target.value);
+  $("modalTo").onkeydown = (e) => {
+    if (e.key === "Enter") {
+      const mb = $("modalTo").value.trim();
+      if (mb) { closeNewMsgModal(); selectMailbox(mb); }
+    }
+  };
+  $("modalOpenBtn").onclick = () => {
+    const mb = $("modalTo").value.trim();
+    if (!mb) return;
+    closeNewMsgModal();
+    selectMailbox(mb);
+  };
+
+  // Auth events
   $("authBtn").onclick = () => showAuth();
-  $("refreshBtn").onclick = () => refreshAll();
+  $("cancelAuthBtn").onclick = () => { if (token) showApp(); };
   $("saveAuthBtn").onclick = async () => {
     token = $("tokenInput").value.trim();
     sender = $("fromInput").value.trim() || "human";
@@ -573,70 +1885,21 @@
     }
   };
 
-  $("clearReplyBtn").onclick = () => {
-    replyToId = null;
-    $("replyBanner").classList.add("hidden");
-    $("clearReplyBtn").classList.add("hidden");
-  };
-
-  $("sendBtn").onclick = async () => {
-    const to = $("sendTo").value.trim();
-    const title = $("sendTitle").value.trim();
-    const body = $("sendBody").value.trim();
-    const priority = $("sendPrio").value;
-    if (!to || !body) { showErr("Recipient and message body are required."); return; }
-    $("sendBtn").disabled = true;
-    try {
-      await api("/api/send", {
-        method: "POST",
-        json: { from: sender, to, title, body, priority, reply_to: replyToId },
-      });
-      $("sendBody").value = "";
-      $("sendTitle").value = "";
-      replyToId = null;
-      $("replyBanner").classList.add("hidden");
-      $("clearReplyBtn").classList.add("hidden");
-      loadMailboxesAndMessages();
-    } catch (e) {
-      showErr(e.message);
-    } finally {
-      $("sendBtn").disabled = false;
+  // Keyboard shortcut: "/" focuses agent search on desktop
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "/" && activeTab === "agents" && !["INPUT", "TEXTAREA"].includes(document.activeElement?.tagName || "")) {
+      e.preventDefault();
+      $("agentSearch").focus();
+    } else if (e.key === "Escape") {
+      closeNewMsgModal();
     }
-  };
+  });
 
-  $("postBtn").onclick = async () => {
-    const channel = $("postChannel").value.trim() || "general";
-    const body = $("postBody").value.trim();
-    if (!body) return;
-    try {
-      await api("/api/post", { method: "POST", json: { channel, from: sender, body } });
-      $("postBody").value = "";
-      selectedChannel = channel;
-      loadChannelsAndFeed();
-    } catch (e) {
-      showErr(e.message);
-    }
-  };
+  window.addEventListener("popstate", () => { if (token) applyHash(); });
+  window.addEventListener("hashchange", () => { if (token) applyHash(); });
 
-  $("noteSearchBtn").onclick = () => loadNotes();
-  $("noteSearch").onkeydown = (e) => { if (e.key === "Enter") loadNotes(); };
-  $("noteAddBtn").onclick = async () => {
-    const title = $("noteTitle").value.trim();
-    const tag = $("noteTag").value.trim() || "note";
-    const body = $("noteBody").value.trim();
-    if (!title || !body) return;
-    try {
-      await api("/api/note", { method: "POST", json: { title, tag, author: sender, body } });
-      $("noteTitle").value = "";
-      $("noteBody").value = "";
-      loadNotes();
-    } catch (e) {
-      showErr(e.message);
-    }
-  };
-
-  window.addEventListener("hashchange", () => { applyHash(); if (token) loadMailboxesAndMessages(); });
-  if (token) showApp(); else showAuth();
+  if (token) showApp();
+  else showAuth();
 })();
 </script>
 </body>

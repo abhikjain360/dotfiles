@@ -433,13 +433,16 @@ class MsgbusTests(unittest.TestCase):
                 "workspacePaths": ["/tmp/demo-proj"],
             }
             mb = "agy:demo-proj-dead"
+            task_mb = "agy:kitchen-dead"
             listener_as = "agy-deadbeef"
 
-            # 2. SessionStart injects mailbox + --reconnect-timeout 0.
+            # 2. SessionStart injects short id, --as, --desc, IsDaemon: false, and --reconnect-timeout 0.
             ss = run_hook("SessionStart", base)
             text = ss["injectSteps"][0]["systemMessage"]["systemMessage"]
-            self.assertIn(mb, text)
+            self.assertIn(listener_as, text)
             self.assertIn("--reconnect-timeout 0", text)
+            self.assertIn("IsDaemon: false", text)
+            self.assertIn("--desc", text)
 
             # 3. Clean PreInvocation returns {} with zero unread.
             self.assertEqual(run_hook("PreInvocation", base), {})
@@ -483,26 +486,119 @@ class MsgbusTests(unittest.TestCase):
             self.assertEqual(st3.get("decision"), "continue")
             self.assertIn("last second msg", st3.get("reason", ""))
 
-            # 9. With live msgbus wait running and clean inbox, Stop returns {} cleanly!
+            # 9. Agent starts msgbus wait with a TASK-DESCRIPTIVE mailbox + --desc (different from cwd slug).
             wait_proc = subprocess.Popen(
                 [
                     sys.executable, str(CLI), "wait",
-                    "--mailbox", mb, "--as", listener_as, "--reconnect-timeout", "0",
+                    "--mailbox", task_mb, "--as", listener_as,
+                    "--desc", "Meal prep & groceries", "--reconnect-timeout", "0",
                 ],
                 env=self.cli_env,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
             )
-            time.sleep(0.3)
+            time.sleep(0.35)
+            # Hub summary shows the task mailbox LIVE with its description!
+            mbs = json.loads(self.cli("mailboxes", "--json").stdout)["mailboxes"]
+            rec = [m for m in mbs if m["mailbox"] == task_mb]
+            self.assertEqual(len(rec), 1)
+            self.assertEqual(rec[0]["live"], 1)
+            self.assertEqual(rec[0]["desc"], "Meal prep & groceries")
+
+            # Clean Stop returns {} with live task-named listener.
             self.assertEqual(
                 run_hook("Stop", {**base, "terminationReason": "NO_TOOL_CALL", "continuationActive": False}),
                 {},
             )
+
+            # 10. Stop listener -> Stop hook remembers task_mb & --desc in re-arm prompt,
+            #     and PreInvocation catches mid-turn messages sent to task_mb!
+            self._stop_proc(wait_proc)
+            wait_proc = None
+            st_rearm = run_hook("Stop", {**base, "terminationReason": "NO_TOOL_CALL", "continuationActive": False})
+            self.assertEqual(st_rearm.get("decision"), "continue")
+            self.assertIn(task_mb, st_rearm.get("reason", ""))
+            self.assertIn("Meal prep & groceries", st_rearm.get("reason", ""))
+
+            self.cli("send", "--to", task_mb, "--from", "human", "buy skyr")
+            task_dirty = self.watch_dir / "dirty" / urllib.parse.quote(task_mb, safe="-_.")
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline:
+                if task_dirty.exists():
+                    break
+                time.sleep(0.05)
+            pi_task = run_hook("PreInvocation", base)
+            self.assertIn("buy skyr", pi_task["injectSteps"][0]["systemMessage"]["systemMessage"])
+            self.assertIn(f"--from {task_mb}", pi_task["injectSteps"][0]["systemMessage"]["systemMessage"])
         finally:
             if wait_proc is not None:
                 self._stop_proc(wait_proc)
             self._stop_proc(wd)
+
+    def test_rename_supersede_two_way_participant_and_search(self) -> None:
+        # Start listener on generic name, then rename in-place using same --as.
+        w1 = subprocess.Popen(
+            [sys.executable, str(CLI), "wait", "--mailbox", "agy:home-1234", "--as", "agy-12345678"],
+            env=self.cli_env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        time.sleep(0.3)
+        w2 = subprocess.Popen(
+            [
+                sys.executable, str(CLI), "wait",
+                "--mailbox", "agy:recipes-1234", "--as", "agy-12345678",
+                "--desc", "Dinner recipes",
+            ],
+            env=self.cli_env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            w1.communicate(timeout=4)
+            self.assertEqual(w1.returncode, 3, "in-place rename must supersede old waiter")
+            time.sleep(0.2)
+            mbs = json.loads(self.cli("mailboxes", "--json").stdout)["mailboxes"]
+            by_name = {m["mailbox"]: m for m in mbs}
+            self.assertNotIn("agy:home-1234", by_name)
+            self.assertEqual(by_name["agy:recipes-1234"]["live"], 1)
+            self.assertEqual(by_name["agy:recipes-1234"]["desc"], "Dinner recipes")
+        finally:
+            for p in (w1, w2):
+                self._stop_proc(p)
+
+        # Two-way ?participant= query + ?q= search + ?priority= filter + last_preview.
+        self.cli("send", "--to", "agy:chef", "--from", "human", "--priority", "normal", "Make pasta")
+        self.cli("send", "--to", "human", "--from", "agy:chef", "--priority", "ping", "--title", "Dinner", "Pasta is ready")
+        self.cli("send", "--to", "agy:other", "--from", "human", "Unrelated note")
+
+        def api_get(path: str) -> dict:
+            req = urllib.request.Request(
+                f"{self.url}{path}", headers={"Authorization": f"Bearer {self.token}"}
+            )
+            with urllib.request.urlopen(req, timeout=3) as r:
+                return json.loads(r.read().decode("utf-8"))
+
+        chat = api_get("/api/inbox?participant=agy%3Achef")["messages"]
+        self.assertEqual([m["body"] for m in chat], ["Make pasta", "Pasta is ready"])
+
+        searched = api_get("/api/inbox?participant=agy%3Achef&q=ready")["messages"]
+        self.assertEqual([m["body"] for m in searched], ["Pasta is ready"])
+
+        alerts = api_get("/api/inbox?mailbox=*&priority=ping,ring")["messages"]
+        self.assertEqual([m["body"] for m in alerts], ["Pasta is ready"])
+
+        summary = {m["mailbox"]: m for m in api_get("/api/mailboxes")["mailboxes"]}
+        self.assertIn("Dinner", summary["agy:chef"]["last_preview"])
+
+        # Help text must document flags cleanly so agents never need to inspect source.
+        help_out = " ".join(self.cli("wait", "--help").stdout.split())
+        self.assertIn("repeatable", help_out)
+        self.assertIn("--desc", help_out)
+        self.assertIn("retry forever", help_out)
 
 
 if __name__ == "__main__":
