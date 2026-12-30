@@ -12,6 +12,10 @@ import { join } from "node:path";
 const FZF_BIN = process.env.ZM_FZF_BIN || "fzf";
 const SSH_BIN = process.env.ZM_SSH_BIN || "ssh";
 const ZMX_BIN = process.env.ZM_ZMX_BIN || "zmx";
+const PROBE_TIMEOUT_MS = Math.max(
+  200,
+  Number(process.env.ZM_PROBE_TIMEOUT_MS || "1200") || 1200,
+);
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
 type Scope = "default" | "all" | "work";
@@ -154,17 +158,86 @@ function defaultRemoteHosts(
   return process.platform === "darwin" ? knownHosts : [];
 }
 
-async function runCaptureLines(cmd: string[]): Promise<string[]> {
+async function runCaptureLines(
+  cmd: string[],
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<string[]> {
+  if (signal?.aborted) return [];
+  let proc: ReturnType<typeof Bun.spawn>;
   try {
-    const proc = Bun.spawn(cmd, { stdout: "pipe", stderr: "ignore" });
+    proc = Bun.spawn(cmd, { stdout: "pipe", stderr: "ignore" });
+  } catch {
+    return [];
+  }
+
+  let aborted = false;
+  const killProc = () => {
+    aborted = true;
+    try {
+      proc.kill("SIGKILL");
+    } catch {
+      // Process already exited.
+    }
+  };
+
+  const timer = setTimeout(killProc, timeoutMs);
+  signal?.addEventListener("abort", killProc, { once: true });
+  try {
     const [out] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
+    if (aborted) return [];
     return out
       .split(/\r?\n/)
       .map((l) => l.trim())
       .filter(Boolean);
   } catch {
     return [];
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", killProc);
   }
+}
+
+function startSessionProbes(
+  scope: Scope,
+  knownHosts: string[],
+  workHosts: string[],
+  signal?: AbortSignal,
+): Array<Promise<string[]>> {
+  const hosts = defaultRemoteHosts(scope, knownHosts, workHosts);
+  const localTask = runCaptureLines(
+    [ZMX_BIN, "list", "--short"],
+    PROBE_TIMEOUT_MS,
+    signal,
+  ).then((lines) => lines.map((l) => `local:${l}`));
+  const remoteCmd =
+    'PATH="$HOME/.nix-profile/bin:/etc/profiles/per-user/$USER/bin:$PATH" ZMX_DIR_MODE=0700 ZMX_LOG_MODE=0600 zmx list --short 2>/dev/null || true';
+  const remoteTasks = hosts.map((host) =>
+    // ControlMaster=no: reuse an existing ControlMaster if present, but NEVER
+    // create a persistent master with ForwardAgent=no / ClearAllForwardings=yes
+    // (otherwise later interactive tabs lose SSH agent forwarding until reboot).
+    runCaptureLines(
+      [
+        SSH_BIN,
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ConnectTimeout=2",
+        "-o",
+        "ControlMaster=no",
+        "-o",
+        "ClearAllForwardings=yes",
+        "-o",
+        "ForwardAgent=no",
+        "--",
+        host,
+        remoteCmd,
+      ],
+      PROBE_TIMEOUT_MS,
+      signal,
+    ).then((lines) => lines.map((l) => `${host}:${l}`)),
+  );
+  return [localTask, ...remoteTasks];
 }
 
 async function collectSessions(
@@ -172,34 +245,7 @@ async function collectSessions(
   knownHosts: string[],
   workHosts: string[],
 ): Promise<string[]> {
-  const hosts = defaultRemoteHosts(scope, knownHosts, workHosts);
-  const localTask = runCaptureLines([ZMX_BIN, "list", "--short"]).then((lines) =>
-    lines.map((l) => `local:${l}`),
-  );
-  const remoteCmd =
-    'PATH="$HOME/.nix-profile/bin:/etc/profiles/per-user/$USER/bin:$PATH" ZMX_DIR_MODE=0700 ZMX_LOG_MODE=0600 zmx list --short 2>/dev/null || true';
-  const remoteTasks = hosts.map((host) =>
-    // ControlMaster=no: reuse an existing ControlMaster if present, but NEVER
-    // create a persistent master with ForwardAgent=no / ClearAllForwardings=yes
-    // (otherwise later interactive tabs lose SSH agent forwarding until reboot).
-    runCaptureLines([
-      SSH_BIN,
-      "-o",
-      "BatchMode=yes",
-      "-o",
-      "ConnectTimeout=2",
-      "-o",
-      "ControlMaster=no",
-      "-o",
-      "ClearAllForwardings=yes",
-      "-o",
-      "ForwardAgent=no",
-      "--",
-      host,
-      remoteCmd,
-    ]).then((lines) => lines.map((l) => `${host}:${l}`)),
-  );
-  const groups = await Promise.all([localTask, ...remoteTasks]);
+  const groups = await Promise.all(startSessionProbes(scope, knownHosts, workHosts));
   return groups.flat();
 }
 
@@ -384,9 +430,7 @@ async function pickSession(
   knownHosts: string[],
   workHosts: string[],
 ): Promise<number> {
-  const sessions = await collectSessions(scope, knownHosts, workHosts);
-  const input = sessions.length ? sessions.join("\n") + "\n" : "";
-
+  const ac = new AbortController();
   const proc = Bun.spawn(
     [
       FZF_BIN,
@@ -397,12 +441,42 @@ async function pickSession(
       "--header=Enter: attach or create (e.g. main, host:dev)",
     ],
     {
-      stdin: new TextEncoder().encode(input),
+      stdin: "pipe",
       stdout: "pipe",
       stderr: "inherit",
     },
   );
+
+  let stdinClosed = false;
+  const closeStdin = () => {
+    if (stdinClosed) return;
+    stdinClosed = true;
+    try {
+      proc.stdin.end();
+    } catch {
+      // fzf already closed stdin.
+    }
+  };
+
+  // Stream sessions into fzf as each host responds so offline hosts never
+  // block interactive search; abort remaining probes the instant fzf exits.
+  const probes = startSessionProbes(scope, knownHosts, workHosts, ac.signal).map((p) =>
+    p.then((lines) => {
+      if (!lines.length || stdinClosed || ac.signal.aborted) return;
+      try {
+        proc.stdin.write(lines.join("\n") + "\n");
+        proc.stdin.flush();
+      } catch {
+        // fzf already exited.
+      }
+    }),
+  );
+  const feeding = Promise.allSettled(probes).then(closeStdin);
+
   const [out, rc] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
+  ac.abort();
+  closeStdin();
+  await feeding;
 
   // fzf returns 0 on match, 1 on no match (user typed a new session), 130 on Esc/Ctrl-C
   if (rc !== 0 && rc !== 1) return 0;
