@@ -177,6 +177,194 @@ class BgjobTests(unittest.TestCase):
         r = self.run_cli("start", "../evil", "--", "true", check=False)
         self.assertNotEqual(r.returncode, 0)
 
+    def test_wait_port_fails_when_port_already_held_by_other_process(self) -> None:
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(5)
+        port = srv.getsockname()[1]
+        try:
+            r = self.run_cli(
+                "start", "occupied",
+                "--backend", "pgid",
+                "--wait-port", str(port),
+                "--timeout", "3",
+                "--",
+                sys.executable, "-c", "import sys; sys.exit(42)",
+                check=False,
+            )
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("already accepting connections", r.stderr)
+        finally:
+            srv.close()
+
+    def test_signal_exit_codes_and_unknown_wait_nonzero(self) -> None:
+        # pgid signal death reports 128 + SIGTERM = 143 consistently.
+        self.run_cli(
+            "start", "sig-pgid", "--backend", "pgid", "--",
+            "/bin/sh", "-c", "kill -TERM $$",
+        )
+        wr = self.run_cli("wait", "sig-pgid", "--timeout", "5", check=False)
+        self.assertEqual(wr.returncode, 143)
+        st = json.loads(self.run_cli("status", "sig-pgid", "--json").stdout)
+        self.assertEqual(st["exit_code"], 143)
+
+        # Unknown exit code (stopped job with no exit file) must NOT return 0 on wait.
+        self.state.mkdir(parents=True, exist_ok=True)
+        (self.state / "ghost.json").write_text(
+            json.dumps({
+                "name": "ghost",
+                "backend": "pgid",
+                "cmd": ["true"],
+                "cwd": "/tmp",
+                "pid": None,
+                "pgid": None,
+                "log": str(self.state / "ghost.log"),
+                "started_at": time.time(),
+            }),
+            encoding="utf-8",
+        )
+        gw = self.run_cli("wait", "ghost", "--timeout", "2", check=False)
+        self.assertNotEqual(gw.returncode, 0)
+
+        if sys.platform == "darwin":
+            name = f"sig-launchd-{os.getpid()}"
+            self.run_cli(
+                "start", name, "--backend", "launchd", "--",
+                "/bin/sh", "-c", "kill -TERM $$",
+            )
+            wl = self.run_cli("wait", name, "--timeout", "5", check=False)
+            self.assertEqual(wl.returncode, 143)
+            stl = json.loads(self.run_cli("status", name, "--json").stdout)
+            self.assertEqual(stl["exit_code"], 143)
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS launchd test")
+    def test_launchd_stop_kills_sigterm_trapper_and_replace_works(self) -> None:
+        name = f"trapper-{os.getpid()}"
+        pidfile = Path(self.td.name) / "trapper.pid"
+        self.run_cli(
+            "start", name, "--backend", "launchd", "--",
+            "/bin/sh", "-c", f'trap "" TERM; echo $$ > "{pidfile}"; sleep 30',
+        )
+        deadline = time.monotonic() + 5.0
+        while not pidfile.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(pidfile.exists())
+        pid = int(pidfile.read_text().strip())
+        self.assertTrue(pid_alive(pid))
+
+        self.run_cli("stop", name)
+        self.assertFalse(pid_alive(pid), "launchd stop returned while process was still alive")
+
+        # --replace must succeed cleanly without Bootstrap failed: 5 race.
+        self.run_cli("start", name, "--backend", "launchd", "--", "sleep", "20")
+        self.run_cli("start", name, "--backend", "launchd", "--replace", "--", "sleep", "20")
+        st = json.loads(self.run_cli("status", name, "--json").stdout)
+        self.assertTrue(st["running"])
+
+    def test_env_secrets_not_in_meta_and_preserved_on_restart(self) -> None:
+        env_file = Path(self.td.name) / "secrets.env"
+        env_file.write_text('FILE_SECRET="super-file-secret"\n# comment\n', encoding="utf-8")
+        os.chmod(env_file, 0o600)
+
+        env_with_secret = dict(self.env)
+        env_with_secret["ENV_SECRET"] = "super-env-secret"
+        r = subprocess.run(
+            [
+                sys.executable, str(BGJOB),
+                "start", "secjob", "--backend", "pgid",
+                "-e", "ENV_SECRET",
+                "-e", "PLAIN_K=plain-v",
+                "--env-file", str(env_file),
+                "--",
+                sys.executable, "-c",
+                "import os; print(os.environ.get('ENV_SECRET'), os.environ.get('FILE_SECRET'), os.environ.get('PLAIN_K'), flush=True)",
+            ],
+            env=env_with_secret,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.run_cli("wait", "secjob", "--timeout", "5")
+
+        meta_raw = (self.state / "secjob.json").read_text(encoding="utf-8")
+        self.assertNotIn("super-file-secret", meta_raw)
+        self.assertNotIn("super-env-secret", meta_raw)
+        self.assertNotIn("plain-v", meta_raw)
+        meta = json.loads(meta_raw)
+        self.assertEqual(sorted(meta["extra_env_keys"]), ["ENV_SECRET", "FILE_SECRET", "PLAIN_K"])
+
+        logs = self.run_cli("logs", "secjob").stdout
+        self.assertIn("super-env-secret super-file-secret plain-v", logs)
+
+        # Restart WITHOUT ENV_SECRET in caller env -> preserved via 0600 env file!
+        self.run_cli("restart", "secjob")
+        self.run_cli("wait", "secjob", "--timeout", "5")
+        logs2 = self.run_cli("logs", "secjob").stdout
+        self.assertIn("super-env-secret super-file-secret plain-v", logs2)
+
+    def test_bounded_tail_and_pgid_pid_reuse_and_backend_errors(self) -> None:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("bgjob_mod", BGJOB)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        # Large log bounded tail: only reads from end.
+        big_log = Path(self.td.name) / "big.log"
+        with big_log.open("w", encoding="utf-8") as f:
+            for i in range(50000):
+                f.write(f"line-{i:05d} " + ("x" * 60) + "\n")
+        tail = mod.read_tail(big_log, 3).splitlines()
+        self.assertEqual(len(tail), 3)
+        self.assertTrue(tail[0].startswith("line-49997"))
+        self.assertTrue(tail[2].startswith("line-49999"))
+
+        # systemd_status ExecMainCode=2 (killed by SIGTERM=15) -> 143.
+        orig_run = mod.subprocess.run
+        orig_find = mod.find_systemd_bins
+        try:
+            mod.find_systemd_bins = lambda: ("/bin/systemd-run", "/bin/systemctl")
+            mod.subprocess.run = lambda *a, **kw: subprocess.CompletedProcess(
+                a[0], 0,
+                stdout="LoadState=loaded\nActiveState=failed\nSubState=failed\nMainPID=0\nExecMainPID=0\nExecMainCode=2\nExecMainStatus=15\n",
+                stderr="",
+            )
+            st = mod.systemd_status("x", {"unit": "bgjob-x.service"})
+            self.assertEqual(st["exit_code"], 143)
+            self.assertEqual(st["state"], "failed(143)")
+        finally:
+            mod.subprocess.run = orig_run
+            mod.find_systemd_bins = orig_find
+
+        # pgid PID reuse guard: metadata pointing at our own PID with mismatched marker must not be treated as ours!
+        self.state.mkdir(parents=True, exist_ok=True)
+        (self.state / "reused.json").write_text(
+            json.dumps({
+                "name": "reused",
+                "backend": "pgid",
+                "cmd": ["sleep", "10"],
+                "cwd": "/tmp",
+                "pid": os.getpid(),
+                "pgid": os.getpgid(os.getpid()),
+                "boot_id": mod.current_boot_id(),
+                "reaper_marker": "/nonexistent/different-job.exit",
+                "log": str(self.state / "reused.log"),
+                "started_at": time.time(),
+            }),
+            encoding="utf-8",
+        )
+        st_reuse = json.loads(self.run_cli("status", "reused", "--json").stdout)
+        self.assertFalse(st_reuse["running"])
+        # Stopping it must be a safe no-op (must NOT kill this test runner!).
+        self.run_cli("stop", "reused")
+
+        # Unavailable backend gives clean SystemExit message, no traceback.
+        bad_backend = "systemd" if sys.platform == "darwin" else "launchd"
+        br = self.run_cli("start", "badbe", "--backend", bad_backend, "--", "true", check=False)
+        self.assertNotEqual(br.returncode, 0)
+        self.assertIn("unavailable", br.stderr)
+        self.assertNotIn("Traceback", br.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

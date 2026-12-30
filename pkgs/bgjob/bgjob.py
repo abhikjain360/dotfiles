@@ -12,6 +12,7 @@ supervision:
 """
 
 import argparse
+import codecs
 import errno
 import json
 import os
@@ -194,6 +195,18 @@ def has_launchd_gui() -> bool:
 
 def detect_backend(requested: str = "auto") -> str:
     if requested != "auto":
+        if requested == "launchd" and (
+            sys.platform != "darwin" or not shutil.which("launchctl")
+        ):
+            raise SystemExit(
+                "bgjob: launchd backend is unavailable on this host "
+                "(requires macOS launchctl)"
+            )
+        if requested == "systemd" and not all(find_systemd_bins()):
+            raise SystemExit(
+                "bgjob: systemd backend is unavailable on this host "
+                "(systemd-run/systemctl not found)"
+            )
         return requested
     if has_systemd_user():
         return "systemd"
@@ -202,7 +215,40 @@ def detect_backend(requested: str = "auto") -> str:
     return "pgid"
 
 
-def build_job_env(extra_env: List[str]) -> Dict[str, str]:
+def parse_env_file(path: Path) -> Dict[str, str]:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise SystemExit(f"bgjob: failed to read --env-file {path}: {exc}")
+    parsed: Dict[str, str] = {}
+    for lineno, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[7:].strip()
+        if "=" not in line:
+            raise SystemExit(
+                f"bgjob: invalid line {lineno} in {path} (expected KEY=VALUE)"
+            )
+        k, v = line.split("=", 1)
+        k = k.strip()
+        if not k or "\x00" in k or "\x00" in v:
+            raise SystemExit(f"bgjob: invalid env key at {path}:{lineno}")
+        if len(v) >= 2 and v[0] == v[-1] and v[0] in ('"', "'"):
+            inner = v[1:-1]
+            if v[0] == '"':
+                inner = inner.replace('\\"', '"').replace("\\\\", "\\")
+            v = inner
+        parsed[k] = v
+    return parsed
+
+
+def build_job_env(
+    extra_env: List[str],
+    env_files: Optional[List[str]] = None,
+    preset_overrides: Optional[Dict[str, str]] = None,
+) -> Tuple[Dict[str, str], Dict[str, str]]:
     env: Dict[str, str] = {}
     for k, v in os.environ.items():
         if k in STRIP_ENV_VARS:
@@ -210,14 +256,71 @@ def build_job_env(extra_env: List[str]) -> Dict[str, str]:
         if "\x00" in k or "\x00" in v or "=" in k or not k:
             continue
         env[k] = v
+
+    overrides: Dict[str, str] = {}
+    if preset_overrides:
+        for k, v in preset_overrides.items():
+            if not k or "\x00" in k or "\x00" in v or "=" in k:
+                continue
+            env[k] = v
+            overrides[k] = v
+
+    for ef in env_files or []:
+        p = Path(ef).expanduser()
+        for k, v in parse_env_file(p).items():
+            env[k] = v
+            overrides[k] = v
+
     for item in extra_env:
-        if "=" not in item:
-            raise SystemExit(f"bgjob: --env must be KEY=VALUE (got {item!r})")
-        k, v = item.split("=", 1)
+        if "=" in item:
+            k, v = item.split("=", 1)
+        else:
+            k = item
+            if k not in os.environ:
+                raise SystemExit(
+                    f"bgjob: --env {k!r} has no '=' and is not set in current environment"
+                )
+            v = os.environ[k]
         if not k or "\x00" in k or "\x00" in v:
             raise SystemExit(f"bgjob: invalid --env key/value {item!r}")
         env[k] = v
-    return env
+        overrides[k] = v
+
+    return env, overrides
+
+
+def load_saved_env_overrides(name: str, meta: Dict[str, Any]) -> Dict[str, str]:
+    keys = [str(k) for k in (meta.get("extra_env_keys") or []) if k]
+    if not keys:
+        # Backward compatibility for pre-existing meta.json created before this fix.
+        legacy = meta.get("extra_env") or []
+        out: Dict[str, str] = {}
+        for item in legacy:
+            if isinstance(item, str) and "=" in item:
+                k, v = item.split("=", 1)
+                out[k] = v
+        return out
+
+    key_set = set(keys)
+    paths = job_paths(name)
+    source: Dict[str, str] = {}
+    backend = meta.get("backend", "pgid")
+    if backend == "launchd" and paths["plist"].exists():
+        try:
+            with paths["plist"].open("rb") as f:
+                pl = plistlib.load(f)
+            raw_env = pl.get("EnvironmentVariables") or {}
+            if isinstance(raw_env, dict):
+                source = {str(k): str(v) for k, v in raw_env.items()}
+        except (OSError, ValueError):
+            source = {}
+    elif paths["env"].exists():
+        try:
+            source = parse_env_file(paths["env"])
+        except SystemExit:
+            source = {}
+
+    return {k: source[k] for k in key_set if k in source}
 
 
 def format_systemd_env_file(env: Dict[str, str]) -> bytes:
@@ -353,6 +456,13 @@ def systemd_status(name: str, meta: Dict[str, Any]) -> Dict[str, Any]:
     pid = main_pid or exec_pid or None
     status_str = props.get("ExecMainStatus", "")
     exit_code = int(status_str) if status_str.isdigit() else None
+    exec_code = props.get("ExecMainCode", "").strip().lower()
+    if (
+        exit_code is not None
+        and exec_code in ("2", "3", "killed", "dumped")
+        and 0 < exit_code < 128
+    ):
+        exit_code = 128 + exit_code
 
     if load == "not-found":
         return {"state": "stopped", "running": False, "pid": None, "exit_code": None}
@@ -367,8 +477,9 @@ def systemd_status(name: str, meta: Dict[str, Any]) -> Dict[str, Any]:
         }
     if active == "inactive":
         if sub == "dead" and exit_code is not None:
+            tag = "exited" if exit_code == 0 else "failed"
             return {
-                "state": f"exited({exit_code})",
+                "state": f"{tag}({exit_code})",
                 "running": False,
                 "pid": None,
                 "exit_code": exit_code,
@@ -387,21 +498,33 @@ def systemd_stop(name: str, meta: Dict[str, Any]) -> None:
     subprocess.run([sd_ctl, "--user", "reset-failed", unit], env=senv, capture_output=True)
 
 
+def _launchd_loaded(dom: str, label: str) -> bool:
+    if not shutil.which("launchctl"):
+        return False
+    r = subprocess.run(
+        ["launchctl", "print", f"{dom}/{label}"],
+        capture_output=True,
+        text=True,
+    )
+    return r.returncode == 0
+
+
 def launchd_start(
     name: str,
     cmd: List[str],
     cwd: str,
     env: Dict[str, str],
 ) -> Dict[str, Any]:
+    if not shutil.which("launchctl"):
+        raise SystemExit("bgjob: launchctl not found (launchd backend requires macOS)")
     paths = job_paths(name)
     label = launchd_label(name)
     dom = launchd_domain()
 
-    # Clean out any stale service with the same label first.
-    subprocess.run(
-        ["launchctl", "bootout", f"{dom}/{label}"],
-        capture_output=True,
-    )
+    # Cleanly stop and wait for any stale service with the same label first so
+    # bootstrap never races against an in-progress bootout teardown.
+    if _launchd_loaded(dom, label):
+        launchd_stop(name, {"label": label})
 
     truncate_private_log(paths["log"])
 
@@ -428,6 +551,14 @@ def launchd_start(
         capture_output=True,
         text=True,
     )
+    if r.returncode == 5:
+        # Transient EIO when launchd is still finishing a prior teardown.
+        time.sleep(0.25)
+        r = subprocess.run(
+            ["launchctl", "bootstrap", dom, str(paths["plist"])],
+            capture_output=True,
+            text=True,
+        )
     if r.returncode != 0:
         err = (r.stderr or r.stdout or "").strip()
         raise SystemExit(f"bgjob: launchctl bootstrap failed ({r.returncode}): {err}")
@@ -436,6 +567,8 @@ def launchd_start(
 
 
 def launchd_status(name: str, meta: Dict[str, Any]) -> Dict[str, Any]:
+    if not shutil.which("launchctl"):
+        return {"state": "unknown", "running": False, "pid": None, "exit_code": None}
     label = meta.get("label") or launchd_label(name)
     dom = launchd_domain()
     r = subprocess.run(
@@ -450,6 +583,7 @@ def launchd_status(name: str, meta: Dict[str, Any]) -> Dict[str, Any]:
     state_m = re.search(r"^\s*state\s*=\s*(.+)$", text, re.MULTILINE)
     pid_m = re.search(r"^\s*pid\s*=\s*(\d+)$", text, re.MULTILINE)
     exit_m = re.search(r"^\s*last exit code\s*=\s*(.+)$", text, re.MULTILINE)
+    sig_m = re.search(r"^\s*last terminating signal\s*=\s*(.+)$", text, re.MULTILINE)
 
     raw_state = state_m.group(1).strip() if state_m else "unknown"
     pid = int(pid_m.group(1)) if pid_m else None
@@ -463,6 +597,13 @@ def launchd_status(name: str, meta: Dict[str, Any]) -> Dict[str, Any]:
             num_m = re.match(r"^(\d+)\s*:", raw_exit)
             if num_m:
                 exit_code = int(num_m.group(1))
+    if exit_code is None and sig_m:
+        raw_sig = sig_m.group(1).strip()
+        # e.g. "Terminated: 15", "Killed: 9", or bare "15"
+        snum_m = re.search(r":\s*(\d+)\s*$", raw_sig) or re.match(r"^(\d+)$", raw_sig)
+        if snum_m:
+            sig_num = int(snum_m.group(1))
+            exit_code = 128 + sig_num
 
     if raw_state in ("running", "spawning", "spawn scheduled"):
         return {"state": "running", "running": True, "pid": pid, "exit_code": None}
@@ -478,12 +619,48 @@ def launchd_status(name: str, meta: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def launchd_stop(name: str, meta: Dict[str, Any]) -> None:
+    if not shutil.which("launchctl"):
+        return
     label = meta.get("label") or launchd_label(name)
     dom = launchd_domain()
+    st = launchd_status(name, meta)
+    pid = st.get("pid")
+
     subprocess.run(
         ["launchctl", "bootout", f"{dom}/{label}"],
         capture_output=True,
     )
+
+    deadline = time.monotonic() + 3.0
+    while time.monotonic() < deadline:
+        loaded = _launchd_loaded(dom, label)
+        alive = bool(pid and pid_alive(pid))
+        if not loaded and not alive:
+            return
+        time.sleep(0.05)
+
+    # Escalate to SIGKILL if the process ignored SIGTERM or launchd teardown stalled.
+    subprocess.run(
+        ["launchctl", "kill", "SIGKILL", f"{dom}/{label}"],
+        capture_output=True,
+    )
+    if pid and pid_alive(pid):
+        try:
+            if os.getpgid(pid) == pid:
+                os.killpg(pid, signal.SIGKILL)
+            else:
+                os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+    subprocess.run(
+        ["launchctl", "bootout", f"{dom}/{label}"],
+        capture_output=True,
+    )
+    kill_deadline = time.monotonic() + 2.0
+    while time.monotonic() < kill_deadline:
+        if not _launchd_loaded(dom, label) and not (pid and pid_alive(pid)):
+            return
+        time.sleep(0.05)
 
 
 PGID_REAPER_CODE = """
@@ -506,6 +683,8 @@ signal.signal(signal.SIGINT, _forward)
 try:
     child = subprocess.Popen(cmd)
     rc = child.wait()
+    if rc < 0:
+        rc = 128 + (-rc)
 except FileNotFoundError:
     sys.stderr.write(f"bgjob: command not found: {cmd[0]}\\n")
     rc = 127
@@ -520,17 +699,101 @@ sys.exit(rc)
 """.strip()
 
 
+_BOOT_ID_CACHE: Optional[str] = None
+
+
+def current_boot_id() -> str:
+    global _BOOT_ID_CACHE
+    if _BOOT_ID_CACHE is not None:
+        return _BOOT_ID_CACHE
+    boot_path = Path("/proc/sys/kernel/random/boot_id")
+    if boot_path.exists():
+        try:
+            _BOOT_ID_CACHE = boot_path.read_text(encoding="utf-8").strip()
+            return _BOOT_ID_CACHE
+        except OSError:
+            pass
+    if sys.platform == "darwin" and shutil.which("sysctl"):
+        try:
+            r = subprocess.run(
+                ["sysctl", "-n", "kern.boottime"],
+                capture_output=True,
+                text=True,
+                timeout=2,
+            )
+            if r.returncode == 0:
+                _BOOT_ID_CACHE = r.stdout.strip()
+                return _BOOT_ID_CACHE
+        except (OSError, subprocess.SubprocessError):
+            pass
+    _BOOT_ID_CACHE = ""
+    return _BOOT_ID_CACHE
+
+
+def proc_identity(pid: int) -> Tuple[str, str]:
+    try:
+        r = subprocess.run(
+            ["ps", "-p", str(pid), "-o", "lstart=,args="],
+            capture_output=True,
+            text=True,
+            timeout=2,
+        )
+        if r.returncode != 0:
+            return "", ""
+        line = r.stdout.strip()
+        if not line:
+            return "", ""
+        parts = line.split(None, 5)
+        if len(parts) < 5:
+            return "", line
+        lstart = " ".join(parts[:5])
+        cmd_args = parts[5] if len(parts) > 5 else ""
+        return lstart, cmd_args
+    except (OSError, subprocess.SubprocessError):
+        return "", ""
+
+
+def pgid_is_ours(meta: Dict[str, Any]) -> bool:
+    recorded_boot = meta.get("boot_id")
+    cur_boot = current_boot_id()
+    if recorded_boot and cur_boot and recorded_boot != cur_boot:
+        return False
+
+    pid = meta.get("pid")
+    pgid = meta.get("pgid") or pid
+    if not pgid or not pgid_alive(pgid):
+        return False
+
+    if pid and pid_alive(pid):
+        lstart, cmd_args = proc_identity(pid)
+        rec_lstart = meta.get("pid_lstart")
+        if rec_lstart and lstart and lstart != rec_lstart:
+            return False
+        marker = meta.get("reaper_marker")
+        if marker and cmd_args and marker not in cmd_args:
+            return False
+    return True
+
+
 def pgid_start(
     name: str,
     cmd: List[str],
     cwd: str,
     env: Dict[str, str],
+    overrides: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     paths = job_paths(name)
     try:
         paths["exit"].unlink()
     except OSError:
         pass
+    if overrides:
+        write_private_file(paths["env"], format_systemd_env_file(overrides))
+    else:
+        try:
+            paths["env"].unlink()
+        except OSError:
+            pass
     truncate_private_log(paths["log"])
 
     log_fd = os.open(str(paths["log"]), os.O_WRONLY | os.O_APPEND, 0o600)
@@ -548,7 +811,14 @@ def pgid_start(
     finally:
         os.close(log_fd)
 
-    return {"pid": proc.pid, "pgid": proc.pid}
+    lstart, _ = proc_identity(proc.pid)
+    return {
+        "pid": proc.pid,
+        "pgid": proc.pid,
+        "boot_id": current_boot_id(),
+        "pid_lstart": lstart,
+        "reaper_marker": str(paths["exit"]),
+    }
 
 
 def pid_alive(pid: int) -> bool:
@@ -596,14 +866,14 @@ def pgid_status(name: str, meta: Dict[str, Any]) -> Dict[str, Any]:
             return {"state": f"{tag}({rc})", "running": False, "pid": None, "exit_code": rc}
         return {"state": "stopped", "running": False, "pid": None, "exit_code": None}
 
-    if pgid and pgid_alive(pgid):
+    if pgid and pgid_is_ours(meta):
         return {"state": "running", "running": True, "pid": pid, "exit_code": None}
     return {"state": "stopped", "running": False, "pid": None, "exit_code": None}
 
 
 def pgid_stop(name: str, meta: Dict[str, Any]) -> None:
     pgid = meta.get("pgid") or meta.get("pid")
-    if not pgid:
+    if not pgid or not pgid_is_ours(meta):
         return
     try:
         os.killpg(pgid, signal.SIGTERM)
@@ -611,11 +881,12 @@ def pgid_stop(name: str, meta: Dict[str, Any]) -> None:
         return
     deadline = time.monotonic() + 3.0
     while time.monotonic() < deadline:
-        if not pgid_alive(pgid):
+        if not pgid_is_ours(meta):
             return
         time.sleep(0.05)
     try:
-        os.killpg(pgid, signal.SIGKILL)
+        if pgid_is_ours(meta):
+            os.killpg(pgid, signal.SIGKILL)
     except OSError:
         pass
 
@@ -642,17 +913,52 @@ def stop_job_impl(name: str, meta: Dict[str, Any]) -> None:
         pgid_stop(name, meta)
 
 
+def _read_tail_bytes(
+    f: Any, end_pos: int, lines: int, max_bytes: int = 2 * 1024 * 1024
+) -> bytes:
+    if end_pos <= 0:
+        return b""
+    if lines <= 0:
+        f.seek(0)
+        return f.read(end_pos)
+    chunk_size = 8192
+    pos = end_pos
+    buf = bytearray()
+    newlines = 0
+    read_total = 0
+    # Need lines + 1 newlines when file ends with '\n' so we capture full lines.
+    need = lines + 1
+    while pos > 0 and newlines < need and read_total < max_bytes:
+        step = min(chunk_size, pos, max_bytes - read_total)
+        pos -= step
+        f.seek(pos)
+        chunk = f.read(step)
+        if not chunk:
+            break
+        buf[0:0] = chunk
+        newlines += chunk.count(b"\n")
+        read_total += len(chunk)
+    raw = bytes(buf)
+    if pos > 0:
+        # Drop any partial leading line cut in the middle of a chunk.
+        nl = raw.find(b"\n")
+        if nl != -1 and newlines >= need:
+            raw = raw[nl + 1:]
+    split = raw.splitlines(keepends=True)
+    return b"".join(split[-lines:])
+
+
 def read_tail(path: Path, lines: int = 80) -> str:
     if not path.exists():
         return ""
     try:
-        text = path.read_text(encoding="utf-8", errors="replace")
+        with path.open("rb") as f:
+            end_pos = f.seek(0, os.SEEK_END)
+            raw = _read_tail_bytes(f, end_pos, lines)
     except OSError:
         return ""
-    all_lines = text.splitlines()
-    if lines <= 0:
-        return "\n".join(all_lines)
-    return "\n".join(all_lines[-lines:])
+    text = raw.decode("utf-8", errors="replace")
+    return "\n".join(text.splitlines())
 
 
 def port_open(port: int) -> bool:
@@ -685,6 +991,7 @@ def cmd_start(args: argparse.Namespace) -> int:
         raise SystemExit("bgjob start: missing command (pass `-- <command...>`)")
 
     existing = load_meta(name)
+    replaced_existing = False
     if existing:
         st = get_status(name, existing)
         if st["running"]:
@@ -693,9 +1000,21 @@ def cmd_start(args: argparse.Namespace) -> int:
                     f"bgjob: {name!r} is already running (pid={st['pid']}, "
                     f"backend={st['backend']}). Pass --replace to restart it."
                 )
+            replaced_existing = True
             stop_job_impl(name, existing)
         else:
             stop_job_impl(name, existing)
+
+    if args.wait_port is not None:
+        if replaced_existing and port_open(args.wait_port):
+            grace = time.monotonic() + 0.5
+            while time.monotonic() < grace and port_open(args.wait_port):
+                time.sleep(0.05)
+        if port_open(args.wait_port):
+            raise SystemExit(
+                f"bgjob: port {args.wait_port} is already accepting connections "
+                f"before starting {name!r}"
+            )
 
     cwd = os.path.abspath(os.path.expanduser(args.cwd or os.getcwd()))
     if not os.path.isdir(cwd):
@@ -709,7 +1028,14 @@ def cmd_start(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
 
-    env = build_job_env(args.env or [])
+    preset_overrides = getattr(args, "_preset_env", None)
+    env_files = [
+        os.path.abspath(os.path.expanduser(p))
+        for p in (getattr(args, "env_file", None) or [])
+    ]
+    env, overrides = build_job_env(
+        args.env or [], env_files=env_files, preset_overrides=preset_overrides
+    )
     exec_cmd = list(cmd)
     if args.notify:
         # Wrap command in-process via `_notify` so systemd/launchd/pgid all
@@ -732,7 +1058,7 @@ def cmd_start(args: argparse.Namespace) -> int:
     elif backend == "launchd":
         extra = launchd_start(name, exec_cmd, cwd, env)
     elif backend == "pgid":
-        extra = pgid_start(name, exec_cmd, cwd, env)
+        extra = pgid_start(name, exec_cmd, cwd, env, overrides=overrides)
     else:
         raise SystemExit(f"bgjob: unknown backend {backend!r}")
 
@@ -742,7 +1068,8 @@ def cmd_start(args: argparse.Namespace) -> int:
         "backend": backend,
         "cmd": cmd,
         "cwd": cwd,
-        "extra_env": list(args.env or []),
+        "extra_env_keys": sorted(overrides.keys()),
+        "env_files": env_files,
         "mem": args.mem,
         "swap": args.swap,
         "notify": args.notify,
@@ -760,13 +1087,6 @@ def cmd_start(args: argparse.Namespace) -> int:
     if args.wait_port is not None:
         deadline = time.monotonic() + args.timeout
         while time.monotonic() < deadline:
-            if port_open(args.wait_port):
-                st = get_status(name, meta)
-                print(
-                    f"started {name} ({backend}, pid={st['pid']}, "
-                    f"port={args.wait_port}, log={paths['log']})"
-                )
-                return 0
             st = get_status(name, meta)
             if not st["running"]:
                 print(
@@ -779,6 +1099,24 @@ def cmd_start(args: argparse.Namespace) -> int:
                     print("--- last log lines ---", file=sys.stderr)
                     print(tail, file=sys.stderr)
                 return 1
+            if port_open(args.wait_port):
+                st = get_status(name, meta)
+                if not st["running"]:
+                    print(
+                        f"bgjob: {name!r} exited early ({st['state']}) while "
+                        f"checking port {args.wait_port}.",
+                        file=sys.stderr,
+                    )
+                    tail = read_tail(paths["log"], 30)
+                    if tail:
+                        print("--- last log lines ---", file=sys.stderr)
+                        print(tail, file=sys.stderr)
+                    return 1
+                print(
+                    f"started {name} ({backend}, pid={st['pid']}, "
+                    f"port={args.wait_port}, log={paths['log']})"
+                )
+                return 0
             time.sleep(0.15)
         print(
             f"bgjob: timed out after {args.timeout}s waiting for port "
@@ -882,26 +1220,67 @@ def cmd_logs(args: argparse.Namespace) -> int:
         print(f"bgjob: no log file yet for {name!r}", file=sys.stderr)
         return 0
     if args.follow:
+        f = log_path.open("rb")
         try:
-            with log_path.open("r", encoding="utf-8", errors="replace") as f:
-                lines = f.readlines()
-                if args.lines > 0:
-                    sys.stdout.write("".join(lines[-args.lines:]))
-                else:
-                    sys.stdout.write("".join(lines))
+            end_pos = f.seek(0, os.SEEK_END)
+            initial = _read_tail_bytes(f, end_pos, args.lines)
+            if initial:
+                sys.stdout.write(initial.decode("utf-8", errors="replace"))
                 sys.stdout.flush()
-                while True:
-                    chunk = f.read()
-                    if chunk:
-                        sys.stdout.write(chunk)
+            f.seek(end_pos)
+            dec = codecs.getincrementaldecoder("utf-8")("replace")
+            last_status_check = 0.0
+            while True:
+                chunk = f.read(8192)
+                if chunk:
+                    sys.stdout.write(dec.decode(chunk, final=False))
+                    sys.stdout.flush()
+                    continue
+
+                # Handle log truncation or file replacement (e.g. `bgjob restart`).
+                try:
+                    st_fd = os.fstat(f.fileno())
+                    st_path = os.stat(log_path)
+                    if (
+                        st_path.st_ino != st_fd.st_ino
+                        or st_path.st_dev != st_fd.st_dev
+                    ):
+                        f.close()
+                        f = log_path.open("rb")
+                        dec.reset()
+                        meta = load_meta(name) or meta
+                        continue
+                    if st_fd.st_size < f.tell():
+                        f.seek(0)
+                        dec.reset()
+                        meta = load_meta(name) or meta
+                        continue
+                except OSError:
+                    pass
+
+                now = time.monotonic()
+                if now - last_status_check >= 1.0:
+                    last_status_check = now
+                    meta = load_meta(name) or meta
+                    st = get_status(name, meta)
+                    if not st["running"]:
+                        # Drain any final bytes written right before exit.
+                        rest = f.read()
+                        if rest:
+                            sys.stdout.write(dec.decode(rest, final=False))
+                        tail_flush = dec.decode(b"", final=True)
+                        if tail_flush:
+                            sys.stdout.write(tail_flush)
                         sys.stdout.flush()
-                    else:
-                        st = get_status(name, meta)
-                        if not st["running"]:
-                            break
-                        time.sleep(0.2)
+                        break
+                time.sleep(0.2)
         except KeyboardInterrupt:
             pass
+        finally:
+            try:
+                f.close()
+            except OSError:
+                pass
         return 0
 
     content = read_tail(log_path, args.lines)
@@ -939,13 +1318,16 @@ def cmd_restart(args: argparse.Namespace) -> int:
     meta = load_meta(name)
     if not meta:
         raise SystemExit(f"bgjob: unknown job {name!r}")
+    saved_overrides = load_saved_env_overrides(name, meta)
     ns = argparse.Namespace(
         name=name,
         command=meta["cmd"],
         cwd=meta.get("cwd"),
         mem=meta.get("mem"),
         swap=meta.get("swap"),
-        env=meta.get("extra_env") or [],
+        env=[],
+        env_file=[p for p in (meta.get("env_files") or []) if os.path.exists(p)],
+        _preset_env=saved_overrides,
         replace=True,
         wait_port=args.wait_port,
         timeout=args.timeout,
@@ -1035,7 +1417,7 @@ def cmd_wait(args: argparse.Namespace) -> int:
         if not st["running"]:
             rc = st["exit_code"]
             print(f"{name}: {st['state']}")
-            return rc if rc is not None else 0
+            return rc if rc is not None else 1
         if deadline is not None and time.monotonic() >= deadline:
             print(
                 f"bgjob: timed out waiting for {name!r} (still running, "
@@ -1083,7 +1465,11 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--swap", help="systemd MemorySwapMax cap, e.g. 1G (Linux systemd only)")
     sp.add_argument(
         "-e", "--env", action="append", default=[],
-        help="Extra KEY=VALUE environment variable (repeatable)",
+        help="Extra env var: KEY=VALUE, or KEY to forward from current env (repeatable)",
+    )
+    sp.add_argument(
+        "--env-file", action="append", default=[],
+        help="Read KEY=VALUE env vars from file (repeatable; avoids exposing secrets in argv)",
     )
     sp.add_argument(
         "--replace", action="store_true",
