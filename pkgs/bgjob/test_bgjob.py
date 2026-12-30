@@ -365,6 +365,81 @@ class BgjobTests(unittest.TestCase):
         self.assertIn("unavailable", br.stderr)
         self.assertNotIn("Traceback", br.stderr)
 
+    def test_pgid_lossless_env_restart_and_systemd_env_validation(self) -> None:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("bgjob_mod", BGJOB)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        # 1. pgid start + restart preserves non-POSIX keys (A.B), multiline values, quotes & backslashes.
+        self.run_cli(
+            "start", "envw", "--backend", "pgid",
+            "-e", "A.B=dotval",
+            "-e", "MULTI=x\ny",
+            "-e", 'QUOTED=a"b\\c',
+            "--",
+            sys.executable, "-c",
+            (
+                "import os; print("
+                "'DOT=' + str(os.environ.get('A.B')), "
+                "'MULTI=' + repr(os.environ.get('MULTI')), "
+                "'QUOTED=' + repr(os.environ.get('QUOTED')), flush=True)"
+            ),
+        )
+        self.run_cli("wait", "envw", "--timeout", "5")
+        expected = "DOT=dotval MULTI='x\\ny' QUOTED='a\"b\\\\c'"
+        self.assertIn(expected, self.run_cli("logs", "envw").stdout)
+
+        # Secret values must still stay out of meta.json, and env file must remain 0600.
+        meta_raw = (self.state / "envw.json").read_text(encoding="utf-8")
+        self.assertNotIn("dotval", meta_raw)
+        self.assertEqual(stat.S_IMODE((self.state / "envw.env").stat().st_mode), 0o600)
+
+        # Restart must preserve every override losslessly.
+        self.run_cli("restart", "envw")
+        self.run_cli("wait", "envw", "--timeout", "5")
+        self.assertIn(expected, self.run_cli("logs", "envw").stdout)
+
+        # Legacy KEY="VAL" pgid .env file still loads cleanly for backward compatibility.
+        (self.state / "legacy.env").write_text('OLD_KEY="old\\"val\\\\"\n', encoding="utf-8")
+        os.chmod(self.state / "legacy.env", 0o600)
+        old_env_dir = os.environ.get("BGJOB_STATE_DIR")
+        os.environ["BGJOB_STATE_DIR"] = str(self.state)
+        try:
+            loaded = mod.load_saved_env_overrides(
+                "legacy", {"backend": "pgid", "extra_env_keys": ["OLD_KEY"]}
+            )
+            self.assertEqual(loaded, {"OLD_KEY": 'old"val\\'})
+        finally:
+            if old_env_dir is None:
+                os.environ.pop("BGJOB_STATE_DIR", None)
+            else:
+                os.environ["BGJOB_STATE_DIR"] = old_env_dir
+
+        # 2. systemd override validation rejects unrepresentable keys and multiline values clearly.
+        with self.assertRaises(SystemExit) as ctx_key:
+            mod.validate_systemd_overrides({"A.B": "dotval"})
+        self.assertIn("A.B", str(ctx_key.exception))
+
+        with self.assertRaises(SystemExit) as ctx_nl:
+            mod.validate_systemd_overrides({"MULTI": "x\ny"})
+        self.assertIn("multiline", str(ctx_nl.exception))
+
+        with self.assertRaises(SystemExit) as ctx_cr:
+            mod.validate_systemd_overrides({"CR": "x\ry"})
+        self.assertIn("multiline", str(ctx_cr.exception))
+
+        # Valid overrides pass validation and round-trip through format_systemd_env_file + parse_env_file;
+        # ambient inherited weird keys (e.g. bash functions) are still safely skipped.
+        mod.validate_systemd_overrides({"GOOD_1": 'a"b\\c'})
+        env_bytes = mod.format_systemd_env_file({
+            "GOOD_1": 'a"b\\c',
+            "BASH_FUNC_foo%%": "() {\n echo hi\n}",
+        })
+        tmp_ef = Path(self.td.name) / "sd.env"
+        tmp_ef.write_bytes(env_bytes)
+        self.assertEqual(mod.parse_env_file(tmp_ef), {"GOOD_1": 'a"b\\c'})
+
 
 if __name__ == "__main__":
     unittest.main()

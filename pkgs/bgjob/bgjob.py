@@ -238,7 +238,7 @@ def parse_env_file(path: Path) -> Dict[str, str]:
         if len(v) >= 2 and v[0] == v[-1] and v[0] in ('"', "'"):
             inner = v[1:-1]
             if v[0] == '"':
-                inner = inner.replace('\\"', '"').replace("\\\\", "\\")
+                inner = re.sub(r'\\([\\"])', r"\1", inner)
             v = inner
         parsed[k] = v
     return parsed
@@ -315,22 +315,51 @@ def load_saved_env_overrides(name: str, meta: Dict[str, Any]) -> Dict[str, str]:
         except (OSError, ValueError):
             source = {}
     elif paths["env"].exists():
-        try:
-            source = parse_env_file(paths["env"])
-        except SystemExit:
-            source = {}
+        if backend == "pgid":
+            try:
+                raw_obj = json.loads(paths["env"].read_text(encoding="utf-8"))
+                if isinstance(raw_obj, dict):
+                    source = {str(k): str(v) for k, v in raw_obj.items()}
+            except (OSError, ValueError):
+                try:
+                    source = parse_env_file(paths["env"])
+                except SystemExit:
+                    source = {}
+        else:
+            try:
+                source = parse_env_file(paths["env"])
+            except SystemExit:
+                source = {}
 
     return {k: source[k] for k in key_set if k in source}
+
+
+SYSTEMD_ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def validate_systemd_overrides(overrides: Dict[str, str]) -> None:
+    for k, v in overrides.items():
+        if not SYSTEMD_ENV_KEY_RE.match(k):
+            raise SystemExit(
+                f"bgjob: systemd backend cannot represent env var name {k!r} "
+                "in EnvironmentFile (must match [A-Za-z_][A-Za-z0-9_]*)"
+            )
+        if "\n" in v or "\r" in v:
+            raise SystemExit(
+                f"bgjob: systemd backend cannot represent multiline value "
+                f"for env var {k!r} in EnvironmentFile"
+            )
 
 
 def format_systemd_env_file(env: Dict[str, str]) -> bytes:
     lines: List[str] = []
     for k in sorted(env):
-        if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", k):
+        if not SYSTEMD_ENV_KEY_RE.match(k):
             continue
         v = env[k]
-        # Skip multi-line values that older systemd EnvironmentFile parsers
-        # mishandle; normal PATH/tokens/URLs are single-line.
+        # Skip ambient multi-line values (e.g. exported bash functions) that
+        # systemd EnvironmentFile parsers cannot represent; explicit user
+        # overrides are validated strictly in validate_systemd_overrides().
         if "\n" in v or "\r" in v:
             continue
         escaped = v.replace("\\", "\\\\").replace('"', '\\"')
@@ -788,7 +817,10 @@ def pgid_start(
     except OSError:
         pass
     if overrides:
-        write_private_file(paths["env"], format_systemd_env_file(overrides))
+        write_private_file(
+            paths["env"],
+            (json.dumps(overrides, sort_keys=True) + "\n").encode("utf-8"),
+        )
     else:
         try:
             paths["env"].unlink()
@@ -990,6 +1022,29 @@ def cmd_start(args: argparse.Namespace) -> int:
     if not cmd:
         raise SystemExit("bgjob start: missing command (pass `-- <command...>`)")
 
+    cwd = os.path.abspath(os.path.expanduser(args.cwd or os.getcwd()))
+    if not os.path.isdir(cwd):
+        raise SystemExit(f"bgjob: working directory does not exist: {cwd}")
+
+    backend = detect_backend(args.backend)
+    if (args.mem or args.swap) and backend != "systemd":
+        print(
+            f"bgjob: note: --mem/--swap ignored on backend {backend!r} "
+            "(only enforced by systemd)",
+            file=sys.stderr,
+        )
+
+    preset_overrides = getattr(args, "_preset_env", None)
+    env_files = [
+        os.path.abspath(os.path.expanduser(p))
+        for p in (getattr(args, "env_file", None) or [])
+    ]
+    env, overrides = build_job_env(
+        args.env or [], env_files=env_files, preset_overrides=preset_overrides
+    )
+    if backend == "systemd":
+        validate_systemd_overrides(overrides)
+
     existing = load_meta(name)
     replaced_existing = False
     if existing:
@@ -1015,27 +1070,6 @@ def cmd_start(args: argparse.Namespace) -> int:
                 f"bgjob: port {args.wait_port} is already accepting connections "
                 f"before starting {name!r}"
             )
-
-    cwd = os.path.abspath(os.path.expanduser(args.cwd or os.getcwd()))
-    if not os.path.isdir(cwd):
-        raise SystemExit(f"bgjob: working directory does not exist: {cwd}")
-
-    backend = detect_backend(args.backend)
-    if (args.mem or args.swap) and backend != "systemd":
-        print(
-            f"bgjob: note: --mem/--swap ignored on backend {backend!r} "
-            "(only enforced by systemd)",
-            file=sys.stderr,
-        )
-
-    preset_overrides = getattr(args, "_preset_env", None)
-    env_files = [
-        os.path.abspath(os.path.expanduser(p))
-        for p in (getattr(args, "env_file", None) or [])
-    ]
-    env, overrides = build_job_env(
-        args.env or [], env_files=env_files, preset_overrides=preset_overrides
-    )
     exec_cmd = list(cmd)
     if args.notify:
         # Wrap command in-process via `_notify` so systemd/launchd/pgid all
