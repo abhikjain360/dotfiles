@@ -381,6 +381,14 @@ class MsgbusTests(unittest.TestCase):
                 self.fail("watch-daemon failed to reconnect and restore dirty state")
             self.assertEqual(m1["recipient"], mb)
             self.assertEqual(m3["recipient"], mb)
+
+            # SIGTERM while blocked in SSE readline() must unwind cleanly (exit 0, no traceback).
+            wd.terminate()
+            _out, err = wd.communicate(timeout=4)
+            self.assertEqual(wd.returncode, 0, f"watch-daemon exited {wd.returncode}:\n{err}")
+            self.assertEqual(err.strip(), "", f"unexpected stderr on SIGTERM:\n{err}")
+            self.assertFalse(healthy_file.exists(), "healthy file left behind after SIGTERM")
+            self.assertFalse((self.watch_dir / "watch.pid").exists(), "watch.pid left behind after SIGTERM")
         finally:
             self._stop_proc(wd)
 

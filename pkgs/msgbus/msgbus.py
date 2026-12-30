@@ -566,23 +566,16 @@ def cmd_watch_daemon(args: argparse.Namespace, cfg: Dict[str, Any], _raw: List[s
     tmp_pid.write_text(f"{os.getpid()}\n", encoding="utf-8")
     os.replace(tmp_pid, pid_path)
 
+    class _StopWatch(BaseException):
+        pass
+
     stop = [False]
-    active_conn: List[Optional[http.client.HTTPConnection]] = [None]
 
     def handle_sig(_signum: int, _frame: Any) -> None:
+        if stop[0]:
+            return
         stop[0] = True
-        conn = active_conn[0]
-        if conn is not None:
-            sock = getattr(conn, "sock", None)
-            if sock is not None:
-                try:
-                    sock.shutdown(socket.SHUT_RDWR)
-                except OSError:
-                    pass
-            try:
-                conn.close()
-            except OSError:
-                pass
+        raise _StopWatch()
 
     signal.signal(signal.SIGTERM, handle_sig)
     signal.signal(signal.SIGINT, handle_sig)
@@ -700,7 +693,6 @@ def cmd_watch_daemon(args: argparse.Namespace, cfg: Dict[str, Any], _raw: List[s
                     conn = http.client.HTTPConnection(
                         host, port, timeout=args.read_timeout
                     )
-                active_conn[0] = conn
                 headers = {
                     "Accept": "text/event-stream",
                     "Cache-Control": "no-cache",
@@ -740,11 +732,10 @@ def cmd_watch_daemon(args: argparse.Namespace, cfg: Dict[str, Any], _raw: List[s
             except (OSError, http.client.HTTPException, TransportError):
                 pass
             finally:
-                active_conn[0] = None
                 if conn is not None:
                     try:
                         conn.close()
-                    except OSError:
+                    except (OSError, http.client.HTTPException):
                         pass
                 clear_healthy()
 
@@ -754,6 +745,8 @@ def cmd_watch_daemon(args: argparse.Namespace, cfg: Dict[str, Any], _raw: List[s
             while not stop[0] and time.monotonic() < sleep_until:
                 time.sleep(0.25)
             backoff = min(backoff * 2.0, 15.0)
+    except _StopWatch:
+        pass
     finally:
         clear_healthy()
         try:
