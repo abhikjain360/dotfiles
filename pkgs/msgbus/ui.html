@@ -184,6 +184,28 @@
   }
   .seg-btn.active .seg-count { color: var(--mauve); }
 
+  .inbox-banner {
+    margin: 8px 8px 2px; padding: 9px 12px; border-radius: 11px;
+    background: rgba(203, 166, 247, 0.14); border: 1px solid rgba(203, 166, 247, 0.38);
+    color: var(--text); font-size: 13px; font-weight: 600;
+    display: flex; align-items: center; gap: 8px; cursor: pointer; text-align: left;
+    flex-shrink: 0;
+  }
+  .inbox-banner:hover { background: rgba(203, 166, 247, 0.22); }
+  .peer-notice-bar {
+    flex-shrink: 0; background: var(--mantle); border-top: 1px solid var(--surface0);
+    padding: 12px 14px calc(12px + env(safe-area-inset-bottom, 0px));
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    font-size: 13px; color: var(--subtext);
+  }
+  .inbox-card-clickable { cursor: pointer; transition: background 0.12s ease, border-color 0.12s ease; }
+  .inbox-card-clickable:hover { background: var(--hover); border-color: var(--surface1); }
+  .via-tag {
+    font-size: 10.5px; padding: 1px 6px; border-radius: 999px;
+    background: rgba(137, 180, 250, 0.14); color: var(--blue);
+    border: 1px solid rgba(137, 180, 250, 0.3);
+  }
+
   .agent-list {
     flex: 1; overflow-y: auto; padding: 6px 8px;
     display: flex; flex-direction: column; gap: 3px;
@@ -464,8 +486,8 @@
     </div>
     <span class="spacer"></span>
     <nav id="desktopNav" class="nav-tabs hidden" aria-label="Main navigation">
-      <button class="nav-tab active" data-tab="agents">Agents <span id="navUnreadAgents" class="pill-count hidden"></span></button>
-      <button class="nav-tab" data-tab="feed">Feed</button>
+      <button class="nav-tab" data-tab="inbox">Inbox <span id="navUnreadInbox" class="pill-count hidden"></span></button>
+      <button class="nav-tab active" data-tab="threads">Threads <span id="navUnreadThreads" class="pill-count hidden"></span></button>
       <button class="nav-tab" data-tab="channels">Channels</button>
       <button class="nav-tab" data-tab="notes">Notes</button>
     </nav>
@@ -502,40 +524,65 @@
       <div id="globalErr" class="err-banner"></div>
     </div>
 
-    <!-- AGENTS / CHAT TAB -->
-    <section id="tab-agents" class="tab-panel">
+    <!-- INBOX TAB (UNREAD & INCOMING FOR ME) -->
+    <section id="tab-inbox" class="tab-panel hidden">
+      <div class="page-col">
+        <div class="page-toolbar">
+          <div style="display:flex; gap:8px; align-items:center;">
+            <div class="search-wrap" style="flex:1;">
+              <span class="search-icon">⌕</span>
+              <input id="inboxSearch" type="search" placeholder="Search messages addressed to you…" autocomplete="off" />
+            </div>
+            <button id="inboxMarkAllBtn" class="sm hidden" type="button">Mark all read</button>
+          </div>
+          <div class="chip-row">
+            <button class="chip-toggle active" data-ifilter="unread">Unread</button>
+            <button class="chip-toggle" data-ifilter="alerts">Alerts (ping/ring)</button>
+            <button class="chip-toggle" data-ifilter="all">All for me</button>
+            <span class="spacer"></span>
+            <span id="inboxCount" class="muted"></span>
+          </div>
+        </div>
+        <div id="inboxList" class="page-scroll"></div>
+      </div>
+    </section>
+
+    <!-- THREADS TAB (1:1 CONVERSATIONS + AGENT<->AGENT) -->
+    <section id="tab-threads" class="tab-panel">
       <div id="splitView" class="split-view">
-        <!-- LEFT SIDEBAR: SEARCHABLE AGENT LIST -->
+        <!-- LEFT SIDEBAR: 1:1 THREAD LIST -->
         <aside class="sidebar">
           <div class="sidebar-controls">
             <div class="search-wrap">
               <span class="search-icon">⌕</span>
-              <input id="agentSearch" type="search" placeholder="Search agents, tasks, previews…" autocomplete="off" />
+              <input id="agentSearch" type="search" placeholder="Search threads, tasks, previews…" autocomplete="off" />
               <button id="agentSearchClear" class="search-clear hidden" aria-label="Clear search">×</button>
             </div>
             <div class="filter-bar">
-              <div class="seg-group" role="tablist" aria-label="Filter mailboxes">
-                <button class="seg-btn active" data-mfilter="live">Live <span id="cntLive" class="seg-count">0</span></button>
-                <button class="seg-btn" data-mfilter="unread">Unread <span id="cntUnread" class="seg-count">0</span></button>
-                <button class="seg-btn" data-mfilter="all">All <span id="cntAll" class="seg-count">0</span></button>
+              <div class="seg-group" role="tablist" aria-label="Filter threads">
+                <button class="seg-btn active" data-tfilter="dms">Chats <span id="cntDms" class="seg-count">0</span></button>
+                <button class="seg-btn" data-tfilter="live">Live <span id="cntLive" class="seg-count">0</span></button>
+                <button class="seg-btn" data-tfilter="peers">Peers <span id="cntPeers" class="seg-count">0</span></button>
+                <button class="seg-btn" data-tfilter="all">All <span id="cntAll" class="seg-count">0</span></button>
               </div>
-              <button id="newMsgBtn" class="sm primary" title="Message any mailbox (including offline)">+ New</button>
+              <button id="newMsgBtn" class="sm primary" title="Start a 1:1 thread with any agent or mailbox">+ New</button>
             </div>
           </div>
+          <button id="sidebarInboxBanner" class="inbox-banner hidden" type="button"></button>
           <div id="agentList" class="agent-list"></div>
         </aside>
 
-        <!-- RIGHT PANE: TWO-WAY THREAD -->
+        <!-- RIGHT PANE: SINGLE CANONICAL 1:1 THREAD -->
         <section class="thread-pane">
           <div id="threadEmpty" class="thread-empty">
-            <h2>Select an agent to chat</h2>
-            <p class="muted" id="emptySubtitle" style="margin:0;">Pick a live agent on the left or start a new message.</p>
+            <h2>Select a thread</h2>
+            <p class="muted" id="emptySubtitle" style="margin:0;">Every pair has one conversation thread. Pick a chat on the left or click + New.</p>
             <div id="quickPicks" class="quick-picks"></div>
           </div>
 
           <div id="threadActive" class="hidden" style="display:flex; flex-direction:column; flex:1; min-height:0;">
             <div class="thread-header">
-              <button id="backBtn" class="ghost back-btn" aria-label="Back to agents">←</button>
+              <button id="backBtn" class="ghost back-btn" aria-label="Back to threads">←</button>
               <div id="threadAvatar" class="avatar sm"></div>
               <div class="thread-title-block">
                 <div class="thread-title-line">
@@ -544,20 +591,19 @@
                 </div>
                 <div id="threadSub" class="thread-subtitle"></div>
               </div>
-              <button id="markAllReadBtn" class="sm hidden" title="Mark all unread messages in this chat as read">Mark read</button>
-              <button id="threadSearchToggle" class="ghost sm" title="Search or filter messages in this chat">Filter</button>
+              <button id="markAllReadBtn" class="sm hidden" title="Mark unread messages for you in this thread as read">Mark read</button>
+              <button id="threadSearchToggle" class="ghost sm" title="Search or filter messages in this thread">Filter</button>
             </div>
 
             <div id="threadFilterBar" class="thread-filter-bar hidden">
-              <input id="threadSearch" type="search" placeholder="Search in this chat…" autocomplete="off" />
-              <button id="threadScopeBtn" class="chip-toggle active" title="Toggle between two-way chat and incoming-only">Two-way</button>
+              <input id="threadSearch" type="search" placeholder="Search in this thread…" autocomplete="off" />
               <button id="threadUnreadBtn" class="chip-toggle">Unread</button>
               <button id="threadAlertsBtn" class="chip-toggle">Alerts</button>
             </div>
 
             <div id="threadMessages" class="messages-scroll"></div>
 
-            <div class="composer">
+            <div id="threadComposer" class="composer">
               <div id="replyStrip" class="reply-strip hidden">
                 <span id="replyText" style="flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;"></span>
                 <button id="clearReplyBtn" class="ghost sm" style="padding:2px 6px;">×</button>
@@ -578,29 +624,10 @@
                 <button id="sendBtn" class="primary send-btn" type="button">Send</button>
               </div>
             </div>
+
+            <div id="peerNoticeBar" class="peer-notice-bar hidden"></div>
           </div>
         </section>
-      </div>
-    </section>
-
-    <!-- GLOBAL FEED TAB -->
-    <section id="tab-feed" class="tab-panel hidden">
-      <div class="page-col">
-        <div class="page-toolbar">
-          <div class="search-wrap">
-            <span class="search-icon">⌕</span>
-            <input id="feedSearch" type="search" placeholder="Search all messages, titles, senders…" autocomplete="off" />
-          </div>
-          <div class="chip-row">
-            <button class="chip-toggle active" data-ffilter="all">All</button>
-            <button class="chip-toggle" data-ffilter="unread">Unread</button>
-            <button class="chip-toggle" data-ffilter="alerts">Alerts (ping/ring)</button>
-            <button class="chip-toggle" data-ffilter="mine">Sent by me</button>
-            <span class="spacer"></span>
-            <span id="feedCount" class="muted"></span>
-          </div>
-        </div>
-        <div id="globalFeedList" class="page-scroll"></div>
       </div>
     </section>
 
@@ -652,8 +679,8 @@
 
   <!-- MOBILE BOTTOM NAV -->
   <nav id="mobileNav" class="mobile-nav hidden" aria-label="Mobile navigation">
-    <button class="nav-tab active" data-tab="agents">Agents <span id="mobUnreadAgents" class="pill-count hidden"></span></button>
-    <button class="nav-tab" data-tab="feed">Feed</button>
+    <button class="nav-tab" data-tab="inbox">Inbox <span id="mobUnreadInbox" class="pill-count hidden"></span></button>
+    <button class="nav-tab active" data-tab="threads">Threads <span id="mobUnreadThreads" class="pill-count hidden"></span></button>
     <button class="nav-tab" data-tab="channels">Channels</button>
     <button class="nav-tab" data-tab="notes">Notes</button>
   </nav>
@@ -688,12 +715,12 @@
   let sender = localStorage.getItem("msgbus_from") || "human";
 
   // App state
-  let activeTab = "agents";
-  let mailboxFilter = "live"; // "live" | "unread" | "all"
+  let activeTab = "threads";
+  let threadFilter = "dms"; // "dms" | "live" | "peers" | "all"
   let agentSearchQuery = "";
-  let mailboxes = []; // cached from /api/mailboxes
-  let selectedMailbox = null; // string | null
-  let threadTwoWay = true;
+  let threads = []; // cached from /api/threads
+  let inboxUnreadTotal = 0;
+  let selectedThread = null; // { id, kind, peer, a, b, ... } | null
   let threadUnreadOnly = false;
   let threadAlertsOnly = false;
   let threadSearchQuery = "";
@@ -701,8 +728,8 @@
   let replyToId = null;
   let composePriority = "normal";
 
-  let feedFilter = "all"; // "all" | "unread" | "alerts" | "mine"
-  let feedSearchQuery = "";
+  let inboxFilter = "unread"; // "unread" | "alerts" | "all"
+  let inboxSearchQuery = "";
 
   let selectedChannel = "general";
   let selectedNoteTag = "";
@@ -710,6 +737,113 @@
   let sseAbort = null;
   let lastEventId = 0;
   let reloadTimer = null;
+
+  function getMeList() {
+    return [...new Set([sender || "human", "phone"])];
+  }
+
+  function isMe(name) {
+    return getMeList().includes(name);
+  }
+
+  function makeSyntheticThread(id) {
+    const meList = getMeList();
+    if (id === "self:me") {
+      return {
+        id: "self:me",
+        kind: "self",
+        peer: "Saved / Phone",
+        a: meList,
+        b: meList,
+        total: 0,
+        unread: 0,
+        peer_unread: 0,
+        last_id: 0,
+        last_at: "",
+        last_sender: "",
+        last_recipient: "",
+        last_preview: "",
+        desc: "Self-messages & phone alerts",
+        live: 0,
+        listeners: [],
+      };
+    }
+    if (id.startsWith("pair:")) {
+      const rest = id.slice(5);
+      const sep = rest.indexOf("|");
+      const a = sep >= 0 ? rest.slice(0, sep) : rest;
+      const b = sep >= 0 ? rest.slice(sep + 1) : rest;
+      return {
+        id,
+        kind: "peer",
+        peer: a + " ↔ " + b,
+        a: [a],
+        b: [b],
+        total: 0,
+        unread: 0,
+        peer_unread: 0,
+        last_id: 0,
+        last_at: "",
+        last_sender: "",
+        last_recipient: "",
+        last_preview: "",
+        desc: "",
+        live: 0,
+        listeners: [],
+      };
+    }
+    const peer = id.startsWith("dm:") ? id.slice(3) : id;
+    if (isMe(peer)) return makeSyntheticThread("self:me");
+    return {
+      id: "dm:" + peer,
+      kind: "dm",
+      peer,
+      a: meList,
+      b: [peer],
+      total: 0,
+      unread: 0,
+      peer_unread: 0,
+      last_id: 0,
+      last_at: "",
+      last_sender: "",
+      last_recipient: "",
+      last_preview: "",
+      desc: "",
+      live: 0,
+      listeners: [],
+    };
+  }
+
+  function threadIdForMessage(m) {
+    const sMe = isMe(m.sender);
+    const rMe = isMe(m.recipient);
+    if (sMe && rMe) return "self:me";
+    if (sMe) return "dm:" + m.recipient;
+    if (rMe) return "dm:" + m.sender;
+    const [a, b] = m.sender <= m.recipient ? [m.sender, m.recipient] : [m.recipient, m.sender];
+    return "pair:" + a + "|" + b;
+  }
+
+  function currentThreadInfo() {
+    if (!selectedThread) return null;
+    return threads.find((t) => t.id === selectedThread.id) || selectedThread;
+  }
+
+  function threadDisplayTitle(th) {
+    if (th.kind === "self") return "Saved / Phone";
+    if (th.kind === "peer") {
+      return splitMailbox(th.a[0]).label + " ↔ " + splitMailbox(th.b[0]).label;
+    }
+    return splitMailbox(th.peer).label;
+  }
+
+  function threadAvatarText(th) {
+    if (th.kind === "self") return "ME";
+    if (th.kind === "peer") {
+      return (splitMailbox(th.a[0]).label[0] || "?") + (splitMailbox(th.b[0]).label[0] || "?");
+    }
+    return avatarInitials(th.peer);
+  }
 
   const AVATAR_COLORS = [
     "#cba6f7", "#89b4fa", "#a6e3a1", "#fab387",
@@ -799,7 +933,7 @@
   }
 
   function syncMobileChrome() {
-    const inChat = activeTab === "agents" && Boolean(selectedMailbox);
+    const inChat = activeTab === "threads" && Boolean(selectedThread);
     $("splitView").classList.toggle("in-chat", inChat);
     $("shell").classList.toggle("mobile-in-chat", inChat);
   }
@@ -831,38 +965,32 @@
 
   function applyHash() {
     const h = location.hash || "";
-    if (h.startsWith("#chat/")) {
-      selectedMailbox = decodeURIComponent(h.slice(6)) || null;
-      switchTab("agents", false);
-      renderMailboxSidebar();
-      updateThreadHeader();
-      if (selectedMailbox) loadThread(true);
+    if (h === "#inbox") {
+      switchTab("inbox", false);
+      loadInbox();
+    } else if (h.startsWith("#thread/")) {
+      const tid = decodeURIComponent(h.slice(8));
+      if (tid) openThreadById(tid, false);
+    } else if (h.startsWith("#chat/")) {
+      const peer = decodeURIComponent(h.slice(6));
+      if (peer) openDmWith(peer, false);
     } else if (h.startsWith("#mailbox/")) {
-      selectedMailbox = decodeURIComponent(h.slice(9)) || null;
-      if (selectedMailbox === "*") selectedMailbox = null;
-      switchTab("agents", false);
-      renderMailboxSidebar();
-      updateThreadHeader();
-      if (selectedMailbox) loadThread(true);
+      const peer = decodeURIComponent(h.slice(9));
+      if (peer && peer !== "*") openDmWith(peer, false);
     } else if (h.startsWith("#msg/")) {
       const mid = Number(h.slice(5));
       if (Number.isInteger(mid) && mid > 0) {
         api("/api/message/" + mid).then((d) => {
           const m = d.message;
           if (!m) return;
-          const target = m.sender === sender ? m.recipient : (m.recipient === "phone" || m.recipient === "human" ? m.sender : m.recipient);
-          selectedMailbox = target;
-          switchTab("agents", false);
-          renderMailboxSidebar();
-          updateThreadHeader();
-          loadThread(true);
+          openThreadById(threadIdForMessage(m), false);
         }).catch(() => {});
       }
     } else if (h === "" || h === "#") {
       if (window.innerWidth < 820) {
-        selectedMailbox = null;
+        selectedThread = null;
         syncMobileChrome();
-        renderMailboxSidebar();
+        renderThreadSidebar();
       }
     }
   }
@@ -881,9 +1009,9 @@
         if (activeTab === "channels") loadChannelsAndFeed();
         return;
       }
-      loadMailboxes().then(() => {
-        if (activeTab === "agents" && selectedMailbox) loadThread(false);
-        else if (activeTab === "feed") loadGlobalFeed();
+      loadThreads().then(() => {
+        if (activeTab === "threads" && selectedThread) loadThread(false);
+        else if (activeTab === "inbox") loadInbox();
       });
     }, 120);
   }
@@ -935,51 +1063,91 @@
     }
   }
 
-  async function loadMailboxes() {
+  async function loadThreads() {
     try {
       showErr("");
-      const data = await api("/api/mailboxes");
-      mailboxes = data.mailboxes || [];
-      renderMailboxSidebar();
+      const qs = new URLSearchParams();
+      for (const m of getMeList()) qs.append("me", m);
+      const data = await api("/api/threads?" + qs.toString());
+      threads = data.threads || [];
+      inboxUnreadTotal = Number(data.inbox_unread || 0);
+      if (selectedThread) {
+        const fresh = threads.find((t) => t.id === selectedThread.id);
+        if (fresh) selectedThread = fresh;
+      }
+      renderThreadSidebar();
       updateThreadHeader();
     } catch (e) {
       if (e.message !== "unauthorized") showErr(e.message);
     }
   }
 
-  function renderMailboxSidebar() {
-    const liveList = mailboxes.filter((m) => (m.live || 0) > 0);
-    const unreadList = mailboxes.filter((m) => (m.unread || 0) > 0);
-    const totalUnread = unreadList.reduce((acc, m) => acc + (m.unread || 0), 0);
+  function setBadge(id, n) {
+    const el = $(id);
+    if (!el) return;
+    if (n > 0) {
+      el.textContent = String(n);
+      el.classList.remove("hidden");
+    } else {
+      el.classList.add("hidden");
+    }
+  }
 
-    $("cntLive").textContent = String(liveList.length);
-    $("cntUnread").textContent = String(unreadList.length);
-    $("cntAll").textContent = String(mailboxes.length);
+  function renderThreadSidebar() {
+    const dmList = threads.filter((t) => t.kind === "dm" || t.kind === "self");
+    const liveDmList = threads.filter((t) => t.kind === "dm" && (t.live || 0) > 0);
+    const peerList = threads.filter((t) => t.kind === "peer");
 
-    for (const id of ["navUnreadAgents", "mobUnreadAgents"]) {
-      const el = $(id);
-      if (totalUnread > 0) {
-        el.textContent = String(totalUnread);
-        el.classList.remove("hidden");
-      } else {
-        el.classList.add("hidden");
-      }
+    $("cntDms").textContent = String(dmList.length);
+    $("cntLive").textContent = String(liveDmList.length);
+    $("cntPeers").textContent = String(peerList.length);
+    $("cntAll").textContent = String(threads.length);
+
+    setBadge("navUnreadInbox", inboxUnreadTotal);
+    setBadge("mobUnreadInbox", inboxUnreadTotal);
+    const unreadDmThreads = dmList.filter((t) => (t.unread || 0) > 0).length;
+    setBadge("navUnreadThreads", unreadDmThreads);
+    setBadge("mobUnreadThreads", unreadDmThreads);
+
+    // Slim Inbox banner in sidebar whenever you have unread messages addressed to you
+    const banner = $("sidebarInboxBanner");
+    if (inboxUnreadTotal > 0) {
+      banner.textContent = "";
+      const b = document.createElement("span");
+      b.className = "unread-badge";
+      b.textContent = String(inboxUnreadTotal);
+      banner.appendChild(b);
+      banner.appendChild(
+        document.createTextNode(
+          inboxUnreadTotal === 1
+            ? "new message in Inbox"
+            : "new messages in Inbox"
+        )
+      );
+      const arrow = document.createElement("span");
+      arrow.style.marginLeft = "auto";
+      arrow.style.color = "var(--mauve)";
+      arrow.textContent = "Open →";
+      banner.appendChild(arrow);
+      banner.classList.remove("hidden");
+    } else {
+      banner.classList.add("hidden");
     }
 
     // Quick picks in desktop empty state
     const qp = $("quickPicks");
     qp.textContent = "";
-    $("emptySubtitle").textContent = liveList.length
-      ? liveList.length + " live agent" + (liveList.length === 1 ? "" : "s") + " listening right now."
-      : "No live agents connected right now — switch to All or click + New.";
-    for (const m of liveList.slice(0, 6)) {
+    $("emptySubtitle").textContent = liveDmList.length
+      ? liveDmList.length + " live agent" + (liveDmList.length === 1 ? "" : "s") + " listening right now."
+      : "No live agents connected right now — pick a past thread or click + New.";
+    for (const t of liveDmList.slice(0, 6)) {
       const b = document.createElement("button");
       b.className = "quick-pick";
       const d = document.createElement("span");
       d.className = "dot live";
       b.appendChild(d);
-      b.appendChild(document.createTextNode(splitMailbox(m.mailbox).label));
-      b.onclick = () => selectMailbox(m.mailbox);
+      b.appendChild(document.createTextNode(threadDisplayTitle(t)));
+      b.onclick = () => selectThread(t);
       qp.appendChild(b);
     }
 
@@ -987,23 +1155,24 @@
     const q = agentSearchQuery.trim().toLowerCase();
     let pool;
     if (q) {
-      // Searching searches ALL mailboxes (live first) so you can always find an archived one too
-      pool = mailboxes.filter((m) => {
+      pool = threads.filter((t) => {
         const hay = [
-          m.mailbox,
-          splitMailbox(m.mailbox).label,
-          m.desc || "",
-          m.last_preview || "",
-          (m.listeners || []).join(" "),
+          t.peer,
+          threadDisplayTitle(t),
+          t.desc || "",
+          t.last_preview || "",
+          (t.listeners || []).join(" "),
         ].join(" ").toLowerCase();
         return hay.includes(q);
       });
-    } else if (mailboxFilter === "live") {
-      pool = liveList;
-    } else if (mailboxFilter === "unread") {
-      pool = unreadList;
+    } else if (threadFilter === "dms") {
+      pool = dmList;
+    } else if (threadFilter === "live") {
+      pool = liveDmList;
+    } else if (threadFilter === "peers") {
+      pool = peerList;
     } else {
-      pool = mailboxes;
+      pool = threads;
     }
 
     const listEl = $("agentList");
@@ -1013,24 +1182,21 @@
       const box = document.createElement("div");
       box.className = "empty-box";
       const txt = document.createElement("div");
-      if (q) txt.textContent = 'No mailboxes match "' + agentSearchQuery.trim() + '".';
-      else if (mailboxFilter === "live") txt.textContent = "No live agents connected right now.";
-      else if (mailboxFilter === "unread") txt.textContent = "All caught up — zero unread messages.";
-      else txt.textContent = "No mailboxes yet.";
+      if (q) txt.textContent = 'No threads match "' + agentSearchQuery.trim() + '".';
+      else if (threadFilter === "live") txt.textContent = "No live agents connected right now.";
+      else if (threadFilter === "peers") txt.textContent = "No agent-to-agent conversations yet.";
+      else txt.textContent = "No threads yet — click + New to message an agent.";
       box.appendChild(txt);
-      if (!q && mailboxFilter === "live" && mailboxes.length > 0) {
+      if (!q && threadFilter !== "all" && threads.length > 0) {
         const btn = document.createElement("button");
         btn.className = "sm";
-        btn.textContent = "Show all (" + mailboxes.length + ")";
-        btn.onclick = () => setMailboxFilter("all");
+        btn.textContent = "Show all (" + threads.length + ")";
+        btn.onclick = () => setThreadFilter("all");
         box.appendChild(btn);
       }
       listEl.appendChild(box);
       return;
     }
-
-    const liveItems = pool.filter((m) => (m.live || 0) > 0);
-    const offlineItems = pool.filter((m) => (m.live || 0) === 0);
 
     const appendSection = (title, items, isInactive) => {
       if (!items.length) return;
@@ -1040,32 +1206,36 @@
         hdr.textContent = title + " (" + items.length + ")";
         listEl.appendChild(hdr);
       }
-      for (const m of items) {
-        listEl.appendChild(buildAgentRow(m, isInactive));
-      }
+      for (const t of items) listEl.appendChild(buildThreadRow(t, isInactive));
     };
 
-    if (mailboxFilter === "live" && !q) {
-      appendSection("", liveItems, false);
+    if (threadFilter === "peers") {
+      appendSection("", pool, false);
+    } else if (threadFilter === "live" && !q) {
+      appendSection("", pool, false);
     } else {
-      appendSection(liveItems.length ? "Live now" : "", liveItems, false);
-      appendSection(offlineItems.length ? "Inactive / History" : "", offlineItems, true);
+      const unreadOrLive = pool.filter((t) => t.kind !== "peer" && ((t.unread || 0) > 0 || (t.live || 0) > 0));
+      const offlineDms = pool.filter((t) => t.kind !== "peer" && (t.unread || 0) === 0 && (t.live || 0) === 0);
+      const peerItems = pool.filter((t) => t.kind === "peer");
+      appendSection(unreadOrLive.length ? "Active & Unread" : "", unreadOrLive, false);
+      appendSection(offlineDms.length ? "Recent chats" : "", offlineDms, true);
+      appendSection(peerItems.length ? "Agent ↔ Agent" : "", peerItems, false);
     }
   }
 
-  function buildAgentRow(m, isInactive) {
+  function buildThreadRow(t, isInactive) {
     const row = document.createElement("button");
     row.type = "button";
     row.className =
       "agent-row" +
-      (selectedMailbox === m.mailbox ? " selected" : "") +
+      (selectedThread && selectedThread.id === t.id ? " selected" : "") +
       (isInactive ? " inactive" : "");
 
     const av = document.createElement("div");
     av.className = "avatar";
-    av.style.background = hashColor(m.mailbox);
-    av.textContent = avatarInitials(m.mailbox);
-    if ((m.live || 0) > 0) {
+    av.style.background = hashColor(t.id);
+    av.textContent = threadAvatarText(t).toUpperCase();
+    if ((t.live || 0) > 0) {
       const ld = document.createElement("span");
       ld.className = "avatar-live";
       av.appendChild(ld);
@@ -1077,87 +1247,123 @@
 
     const top = document.createElement("div");
     top.className = "agent-top";
-    const { kind, label } = splitMailbox(m.mailbox);
     const nameEl = document.createElement("span");
     nameEl.className = "agent-name";
-    nameEl.textContent = label;
+    nameEl.textContent = threadDisplayTitle(t);
     top.appendChild(nameEl);
 
-    if (kind && kind !== "agent") {
+    if (t.kind === "peer") {
       const tag = document.createElement("span");
       tag.className = "kind-tag";
-      tag.textContent = kind;
+      tag.textContent = "peer";
       top.appendChild(tag);
+    } else if (t.kind === "self") {
+      const tag = document.createElement("span");
+      tag.className = "kind-tag";
+      tag.textContent = "self";
+      top.appendChild(tag);
+    } else {
+      const { kind } = splitMailbox(t.peer);
+      if (kind && kind !== "agent") {
+        const tag = document.createElement("span");
+        tag.className = "kind-tag";
+        tag.textContent = kind;
+        top.appendChild(tag);
+      }
     }
 
     const timeEl = document.createElement("span");
     timeEl.className = "agent-time";
-    timeEl.textContent = fmtRelTime(m.last_at);
+    timeEl.textContent = fmtRelTime(t.last_at);
     top.appendChild(timeEl);
     meta.appendChild(top);
 
-    if (m.desc) {
+    if (t.desc) {
       const descEl = document.createElement("div");
       descEl.className = "agent-desc";
-      descEl.textContent = m.desc;
+      descEl.textContent = t.desc;
       meta.appendChild(descEl);
     }
 
     const prevRow = document.createElement("div");
     prevRow.className = "agent-preview-row";
     const prev = document.createElement("span");
-    if (m.last_preview) {
+    if (t.last_preview) {
       prev.className = "agent-preview";
-      const prefix = m.last_sender === sender ? "You: " : (m.last_sender && m.last_sender !== m.mailbox ? splitMailbox(m.last_sender).label + ": " : "");
-      prev.textContent = prefix + m.last_preview;
+      const prefix = isMe(t.last_sender)
+        ? "You: "
+        : (t.kind === "peer" ? splitMailbox(t.last_sender).label + ": " : "");
+      prev.textContent = prefix + t.last_preview;
     } else {
       prev.className = "agent-preview empty";
-      prev.textContent = (m.live || 0) > 0 ? "Listening · no messages yet" : "No messages";
+      prev.textContent = (t.live || 0) > 0 ? "Listening · no messages yet" : "No messages";
     }
     prevRow.appendChild(prev);
 
-    if ((m.unread || 0) > 0) {
+    if ((t.unread || 0) > 0) {
       const badge = document.createElement("span");
       badge.className = "unread-badge";
-      badge.textContent = String(m.unread);
+      badge.textContent = String(t.unread);
       prevRow.appendChild(badge);
+    } else if ((t.peer_unread || 0) > 0) {
+      const qtag = document.createElement("span");
+      qtag.className = "kind-tag";
+      qtag.title = t.peer_unread + " sent message(s) waiting for peer to read";
+      qtag.textContent = "queued";
+      prevRow.appendChild(qtag);
     }
     meta.appendChild(prevRow);
 
     row.appendChild(meta);
-    row.onclick = () => selectMailbox(m.mailbox);
+    row.onclick = () => selectThread(t);
     return row;
   }
 
-  function setMailboxFilter(f) {
-    mailboxFilter = f;
+  function setThreadFilter(f) {
+    threadFilter = f;
     document.querySelectorAll(".seg-btn").forEach((b) => {
-      b.classList.toggle("active", b.dataset.mfilter === f);
+      b.classList.toggle("active", b.dataset.tfilter === f);
     });
-    renderMailboxSidebar();
+    renderThreadSidebar();
   }
 
-  function selectMailbox(mb) {
-    selectedMailbox = mb;
+  function openDmWith(peer, pushUrl = true) {
+    const id = isMe(peer) ? "self:me" : "dm:" + peer;
+    openThreadById(id, pushUrl);
+  }
+
+  function openThreadById(id, pushUrl = true) {
+    const found = threads.find((t) => t.id === id) || makeSyntheticThread(id);
+    switchTab("threads", false);
+    selectThread(found, pushUrl);
+  }
+
+  function selectThread(t, pushUrl = true) {
+    selectedThread = t;
     replyToId = null;
     $("replyStrip").classList.add("hidden");
-    setComposePriority(mb === "phone" ? "ping" : "normal");
+    setComposePriority(t.kind === "self" ? "ping" : "normal");
 
-    const targetHash = "#chat/" + encodeURIComponent(mb);
-    if (location.hash !== targetHash) {
-      try { history.pushState(null, "", targetHash); } catch { location.hash = targetHash; }
+    if (pushUrl) {
+      const targetHash = "#thread/" + encodeURIComponent(t.id);
+      if (location.hash !== targetHash) {
+        try { history.pushState(null, "", targetHash); } catch { location.hash = targetHash; }
+      }
     }
 
     syncMobileChrome();
-    renderMailboxSidebar();
+    renderThreadSidebar();
     updateThreadHeader();
     loadThread(true);
-    $("sendBody").placeholder = "Message " + splitMailbox(mb).label + "…";
-    if (window.innerWidth >= 820) $("sendBody").focus();
+    if (t.kind !== "peer") {
+      $("sendBody").placeholder = "Message " + threadDisplayTitle(t) + "…";
+      if (window.innerWidth >= 820) $("sendBody").focus();
+    }
   }
 
   function updateThreadHeader() {
-    if (!selectedMailbox) {
+    const info = currentThreadInfo();
+    if (!info) {
       $("threadEmpty").classList.remove("hidden");
       $("threadActive").classList.add("hidden");
       return;
@@ -1165,42 +1371,67 @@
     $("threadEmpty").classList.add("hidden");
     $("threadActive").classList.remove("hidden");
 
-    const info = mailboxes.find((m) => m.mailbox === selectedMailbox) || {
-      mailbox: selectedMailbox, live: 0, unread: 0, listeners: [], desc: ""
-    };
-    const { label } = splitMailbox(selectedMailbox);
-
     const av = $("threadAvatar");
-    av.style.background = hashColor(selectedMailbox);
-    av.textContent = avatarInitials(selectedMailbox);
+    av.style.background = hashColor(info.id);
+    av.textContent = threadAvatarText(info).toUpperCase();
 
-    $("threadName").textContent = label;
+    $("threadName").textContent = threadDisplayTitle(info);
     const st = $("threadStatus");
     st.textContent = "";
-    const d = document.createElement("span");
-    d.className = "dot" + ((info.live || 0) > 0 ? " live" : " warn");
-    st.appendChild(d);
-    if ((info.live || 0) > 0) {
-      st.className = "status-pill live";
-      st.appendChild(document.createTextNode("Live"));
-    } else {
+    if (info.kind === "self") {
       st.className = "status-pill offline";
-      st.appendChild(document.createTextNode("Offline · queues"));
+      st.appendChild(document.createTextNode("Self"));
+    } else if (info.kind === "peer") {
+      const d = document.createElement("span");
+      d.className = "dot" + ((info.live || 0) > 0 ? " live" : " warn");
+      st.appendChild(d);
+      st.className = "status-pill " + ((info.live || 0) > 0 ? "live" : "offline");
+      st.appendChild(document.createTextNode("Agent ↔ Agent"));
+    } else {
+      const d = document.createElement("span");
+      d.className = "dot" + ((info.live || 0) > 0 ? " live" : " warn");
+      st.appendChild(d);
+      if ((info.live || 0) > 0) {
+        st.className = "status-pill live";
+        st.appendChild(document.createTextNode("Live"));
+      } else {
+        st.className = "status-pill offline";
+        st.appendChild(document.createTextNode("Offline · queues"));
+      }
     }
 
-    const subParts = [selectedMailbox];
+    const subParts = info.kind === "dm" ? [info.peer] : (info.kind === "peer" ? [info.a[0] + " ↔ " + info.b[0]] : [getMeList().join(" / ")]);
     if (info.desc) subParts.push(info.desc);
     $("threadSub").textContent = subParts.join(" · ");
 
-    $("markAllReadBtn").classList.toggle("hidden", !(info.unread > 0));
+    $("markAllReadBtn").classList.toggle("hidden", !(info.kind !== "peer" && (info.unread || 0) > 0));
+
+    // Toggle composer vs peer read-only jump bar
+    const isPeer = info.kind === "peer";
+    $("threadComposer").classList.toggle("hidden", isPeer);
+    const notice = $("peerNoticeBar");
+    notice.classList.toggle("hidden", !isPeer);
+    if (isPeer) {
+      notice.textContent = "";
+      notice.appendChild(document.createTextNode("Peer conversation — message either side directly:"));
+      for (const side of [info.a[0], info.b[0]]) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "sm primary";
+        b.textContent = "Chat with " + splitMailbox(side).label;
+        b.onclick = () => openDmWith(side);
+        notice.appendChild(b);
+      }
+    }
   }
 
   async function loadThread(scrollToBottom) {
-    if (!selectedMailbox) return;
+    const info = currentThreadInfo();
+    if (!info) return;
     try {
       const qs = new URLSearchParams();
-      if (threadTwoWay) qs.set("participant", selectedMailbox);
-      else qs.set("mailbox", selectedMailbox);
+      for (const x of info.a) qs.append("a", x);
+      for (const y of info.b) qs.append("b", y);
       qs.set("limit", "100");
       if (threadUnreadOnly) qs.set("unread", "1");
       if (threadAlertsOnly) qs.set("priority", "ping,ring");
@@ -1215,6 +1446,7 @@
   }
 
   function renderThreadMessages(forceScroll) {
+    const info = currentThreadInfo();
     const scroller = $("threadMessages");
     const wasNearBottom =
       scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 90;
@@ -1226,7 +1458,7 @@
       const box = document.createElement("div");
       box.className = "empty-box";
       box.textContent = threadSearchQuery.trim() || threadUnreadOnly || threadAlertsOnly
-        ? "No matching messages in this chat."
+        ? "No matching messages in this thread."
         : "No messages yet — say hi below!";
       scroller.appendChild(box);
       return;
@@ -1244,8 +1476,9 @@
         scroller.appendChild(div);
       }
 
-      const isMine = m.sender === sender && m.recipient === selectedMailbox;
-      const isUnread = m.state === "stored" || m.state === "handed_over";
+      const isPeerView = info && info.kind === "peer";
+      const isMine = isPeerView ? m.sender === info.b[0] : isMe(m.sender);
+      const isUnreadForMe = isMe(m.recipient) && (m.state === "stored" || m.state === "handed_over");
 
       const wrap = document.createElement("div");
       wrap.className = "bubble-wrap " + (isMine ? "mine" : "theirs");
@@ -1253,7 +1486,7 @@
       const bubble = document.createElement("div");
       bubble.className =
         "bubble" +
-        (isUnread ? " unread" : "") +
+        (isUnreadForMe ? " unread" : "") +
         (targetMsgId === m.id ? " highlight" : "");
 
       const head = document.createElement("div");
@@ -1266,31 +1499,33 @@
         head.appendChild(p);
       }
 
-      if (isMine) {
+      if (!isPeerView && isMe(m.sender)) {
         const who = document.createElement("span");
         who.textContent = "You";
         who.style.fontWeight = "600";
         who.style.color = "var(--mauve)";
         head.appendChild(who);
+        if (m.recipient === "phone") {
+          const via = document.createElement("span");
+          via.className = "via-tag";
+          via.textContent = "→ phone";
+          head.appendChild(via);
+        }
       } else {
         const fromBtn = document.createElement("button");
         fromBtn.type = "button";
         fromBtn.className = "route-btn";
         fromBtn.textContent = splitMailbox(m.sender).label;
         fromBtn.title = m.sender;
-        fromBtn.onclick = () => selectMailbox(m.sender);
+        fromBtn.onclick = () => openDmWith(m.sender);
         head.appendChild(fromBtn);
 
-        if (m.recipient !== sender && m.recipient !== selectedMailbox) {
-          head.appendChild(document.createTextNode("→"));
-          const toBtn = document.createElement("button");
-          toBtn.type = "button";
-          toBtn.className = "route-btn";
-          toBtn.textContent = splitMailbox(m.recipient).label;
-          toBtn.title = m.recipient;
-          toBtn.onclick = () => selectMailbox(m.recipient);
-          head.appendChild(toBtn);
-        } else if (m.sender === selectedMailbox) {
+        if (!isPeerView && m.recipient === "phone") {
+          const via = document.createElement("span");
+          via.className = "via-tag";
+          via.textContent = "via phone";
+          head.appendChild(via);
+        } else if (isPeerView) {
           const arrow = document.createElement("span");
           arrow.textContent = "→ " + splitMailbox(m.recipient).label;
           head.appendChild(arrow);
@@ -1331,32 +1566,39 @@
 
       const foot = document.createElement("div");
       foot.className = "msg-foot";
-      const stateIcon = m.state === "acked" ? "✓✓ acked" : (m.state === "read" ? "✓ read" : m.state);
+      const stateIcon =
+        m.state === "acked"
+          ? "✓✓ acked"
+          : m.state === "read"
+          ? "✓ read"
+          : "queued";
       foot.appendChild(document.createTextNode("#" + m.id + " · " + fmtClock(m.created_at) + " · " + stateIcon));
 
       const acts = document.createElement("div");
       acts.className = "msg-actions";
 
-      const replyBtn = document.createElement("button");
-      replyBtn.type = "button";
-      replyBtn.className = "ghost";
-      replyBtn.textContent = "Reply";
-      replyBtn.onclick = () => {
-        replyToId = m.id;
-        $("replyText").textContent = "Replying to #" + m.id + (m.title ? " · " + m.title : "");
-        $("replyStrip").classList.remove("hidden");
-        $("sendBody").focus();
-      };
-      acts.appendChild(replyBtn);
+      if (!isPeerView) {
+        const replyBtn = document.createElement("button");
+        replyBtn.type = "button";
+        replyBtn.className = "ghost";
+        replyBtn.textContent = "Reply";
+        replyBtn.onclick = () => {
+          replyToId = m.id;
+          $("replyText").textContent = "Replying to #" + m.id + (m.title ? " · " + m.title : "");
+          $("replyStrip").classList.remove("hidden");
+          $("sendBody").focus();
+        };
+        acts.appendChild(replyBtn);
+      }
 
-      if (m.state !== "acked") {
+      if (isUnreadForMe || (m.state !== "acked" && isMe(m.recipient))) {
         const ackBtn = document.createElement("button");
         ackBtn.type = "button";
         ackBtn.className = "ghost";
         ackBtn.textContent = "Ack";
         ackBtn.onclick = async () => {
           await api("/api/ack", { method: "POST", json: { ids: [m.id], state: "acked", as: sender } });
-          loadMailboxes();
+          loadThreads();
           loadThread(false);
         };
         acts.appendChild(ackBtn);
@@ -1394,7 +1636,9 @@
   }
 
   async function sendCurrentMessage() {
-    if (!selectedMailbox) return;
+    const info = currentThreadInfo();
+    if (!info || info.kind === "peer") return;
+    const target = info.kind === "self" ? "phone" : info.peer;
     const body = $("sendBody").value.trim();
     const title = $("sendTitle").value.trim();
     if (!body) return;
@@ -1404,7 +1648,7 @@
         method: "POST",
         json: {
           from: sender,
-          to: selectedMailbox,
+          to: target,
           title,
           body,
           priority: composePriority,
@@ -1417,7 +1661,7 @@
       $("sendTitle").classList.add("hidden");
       replyToId = null;
       $("replyStrip").classList.add("hidden");
-      await loadMailboxes();
+      await loadThreads();
       await loadThread(true);
     } catch (e) {
       if (e.message !== "unauthorized") showErr(e.message);
@@ -1426,62 +1670,84 @@
     }
   }
 
-  // GLOBAL FEED TAB
-  async function loadGlobalFeed() {
+  // INBOX TAB (ALL INCOMING MESSAGES FOR ME)
+  async function loadInbox() {
     try {
-      const qs = new URLSearchParams({ mailbox: "*", limit: "100" });
-      if (feedFilter === "unread") qs.set("unread", "1");
-      if (feedFilter === "alerts") qs.set("priority", "ping,ring");
-      if (feedSearchQuery.trim()) qs.set("q", feedSearchQuery.trim());
+      const qs = new URLSearchParams({ limit: "100" });
+      for (const m of getMeList()) qs.append("mailbox", m);
+      if (inboxFilter === "unread") qs.set("unread", "1");
+      if (inboxFilter === "alerts") qs.set("priority", "ping,ring");
+      if (inboxSearchQuery.trim()) qs.set("q", inboxSearchQuery.trim());
       const data = await api("/api/inbox?" + qs.toString());
-      let msgs = (data.messages || []).slice().reverse();
-      if (feedFilter === "mine") msgs = msgs.filter((m) => m.sender === sender);
+      const msgs = (data.messages || []).slice().reverse();
 
-      $("feedCount").textContent = msgs.length + " message" + (msgs.length === 1 ? "" : "s");
-      const list = $("globalFeedList");
+      const unreadCount = msgs.filter((m) => m.state === "stored" || m.state === "handed_over").length;
+      $("inboxMarkAllBtn").classList.toggle("hidden", inboxUnreadTotal === 0 && unreadCount === 0);
+      $("inboxCount").textContent = msgs.length + " message" + (msgs.length === 1 ? "" : "s");
+
+      const list = $("inboxList");
       list.textContent = "";
       if (!msgs.length) {
         const box = document.createElement("div");
         box.className = "empty-box";
-        box.textContent = "No matching messages.";
+        box.textContent = inboxFilter === "unread" && !inboxSearchQuery.trim()
+          ? "Inbox zero — no new messages for you."
+          : "No matching messages in your inbox.";
         list.appendChild(box);
         return;
       }
 
       for (const m of msgs) {
         const isUnread = m.state === "stored" || m.state === "handed_over";
+        const tid = threadIdForMessage(m);
+        const thInfo = threads.find((t) => t.id === tid);
         const card = document.createElement("div");
-        card.className = "feed-card" + (isUnread ? " unread" : "");
+        card.className = "feed-card inbox-card-clickable" + (isUnread ? " unread" : "");
+        card.onclick = () => {
+          try { history.pushState(null, "", "#msg/" + m.id); } catch { location.hash = "#msg/" + m.id; }
+          openThreadById(tid, false);
+        };
 
         const head = document.createElement("div");
         head.className = "msg-head";
+
+        if (thInfo && (thInfo.live || 0) > 0) {
+          const d = document.createElement("span");
+          d.className = "dot live";
+          head.appendChild(d);
+        }
+
+        const fromEl = document.createElement("strong");
+        fromEl.style.color = "var(--text)";
+        fromEl.textContent = isMe(m.sender) ? "You (self)" : splitMailbox(m.sender).label;
+        head.appendChild(fromEl);
+
         if (m.priority && m.priority !== "normal") {
           const p = document.createElement("span");
           p.className = "prio-pill prio-" + m.priority;
           p.textContent = m.priority;
           head.appendChild(p);
         }
-        const fromB = document.createElement("button");
-        fromB.type = "button";
-        fromB.className = "route-btn";
-        fromB.textContent = splitMailbox(m.sender).label;
-        fromB.title = m.sender;
-        fromB.onclick = () => { switchTab("agents"); selectMailbox(m.sender); };
-        head.appendChild(fromB);
-        head.appendChild(document.createTextNode("→"));
-        const toB = document.createElement("button");
-        toB.type = "button";
-        toB.className = "route-btn";
-        toB.textContent = splitMailbox(m.recipient).label;
-        toB.title = m.recipient;
-        toB.onclick = () => { switchTab("agents"); selectMailbox(m.recipient); };
-        head.appendChild(toB);
+
+        if (m.recipient === "phone") {
+          const via = document.createElement("span");
+          via.className = "via-tag";
+          via.textContent = "via phone";
+          head.appendChild(via);
+        }
 
         const ts = document.createElement("span");
         ts.style.marginLeft = "auto";
-        ts.textContent = "#" + m.id + " · " + fmtRelTime(m.created_at) + " · " + m.state;
+        ts.textContent = "#" + m.id + " · " + fmtRelTime(m.created_at);
         head.appendChild(ts);
         card.appendChild(head);
+
+        if (thInfo && thInfo.desc) {
+          const desc = document.createElement("div");
+          desc.className = "agent-desc";
+          desc.textContent = thInfo.desc;
+          card.appendChild(desc);
+        }
 
         if (m.title) {
           const t = document.createElement("div");
@@ -1490,9 +1756,30 @@
           card.appendChild(t);
         }
         const body = document.createElement("div");
-        body.className = "msg-body" + (m.body.length > 400 ? " clamped" : "");
+        body.className = "msg-body" + (m.body.length > 360 ? " clamped" : "");
         body.textContent = m.body;
         card.appendChild(body);
+
+        const foot = document.createElement("div");
+        foot.className = "msg-foot";
+        foot.appendChild(document.createTextNode("Open 1:1 thread →"));
+        const acts = document.createElement("div");
+        acts.className = "msg-actions";
+        if (isUnread) {
+          const mr = document.createElement("button");
+          mr.type = "button";
+          mr.className = "ghost";
+          mr.textContent = "Mark read";
+          mr.onclick = async (ev) => {
+            ev.stopPropagation();
+            await api("/api/ack", { method: "POST", json: { ids: [m.id], state: "read", as: sender } });
+            await loadThreads();
+            await loadInbox();
+          };
+          acts.appendChild(mr);
+        }
+        foot.appendChild(acts);
+        card.appendChild(foot);
         list.appendChild(card);
       }
     } catch (e) {
@@ -1632,7 +1919,7 @@
     document.querySelectorAll(".nav-tab").forEach((b) => {
       b.classList.toggle("active", b.dataset.tab === tab);
     });
-    for (const t of ["agents", "feed", "channels", "notes"]) {
+    for (const t of ["inbox", "threads", "channels", "notes"]) {
       $("tab-" + t).classList.toggle("hidden", t !== tab);
     }
     syncMobileChrome();
@@ -1640,18 +1927,20 @@
   }
 
   function refreshAll() {
-    if (activeTab === "agents") {
-      loadMailboxes().then(() => { if (selectedMailbox) loadThread(false); });
-    } else if (activeTab === "feed") {
-      loadGlobalFeed();
+    if (activeTab === "threads") {
+      loadThreads().then(() => { if (selectedThread) loadThread(false); });
+    } else if (activeTab === "inbox") {
+      loadThreads().then(() => loadInbox());
     } else if (activeTab === "channels") {
+      loadThreads();
       loadChannelsAndFeed();
     } else {
+      loadThreads();
       loadNotes();
     }
   }
 
-  // Modal for messaging any mailbox (including offline/new)
+  // Modal for starting a 1:1 thread with any peer/mailbox
   function openNewMsgModal() {
     $("modalTo").value = "";
     renderModalSuggestions("");
@@ -1668,12 +1957,17 @@
     const wrap = $("modalSuggest");
     wrap.textContent = "";
     const candidates = new Map();
-    for (const m of mailboxes) candidates.set(m.mailbox, m);
-    for (const preset of ["phone", "human"]) {
-      if (!candidates.has(preset)) candidates.set(preset, { mailbox: preset, live: 0 });
+    for (const t of threads) {
+      if (t.kind === "dm") candidates.set(t.peer, { peer: t.peer, live: t.live, desc: t.desc });
+      else if (t.kind === "peer") {
+        for (const side of [t.a[0], t.b[0]]) {
+          if (!candidates.has(side)) candidates.set(side, { peer: side, live: 0, desc: "" });
+        }
+      }
     }
+    if (!candidates.has("phone")) candidates.set("phone", { peer: "phone", live: 0, desc: "Self / Phone alert" });
     const items = [...candidates.values()].filter((m) =>
-      !q || m.mailbox.toLowerCase().includes(q) || (m.desc || "").toLowerCase().includes(q)
+      !q || m.peer.toLowerCase().includes(q) || (m.desc || "").toLowerCase().includes(q)
     );
     for (const m of items.slice(0, 12)) {
       const b = document.createElement("button");
@@ -1684,10 +1978,10 @@
         d.className = "dot live";
         b.appendChild(d);
       }
-      b.appendChild(document.createTextNode(m.mailbox));
+      b.appendChild(document.createTextNode(m.peer));
       b.onclick = () => {
         closeNewMsgModal();
-        selectMailbox(m.mailbox);
+        openDmWith(m.peer);
       };
       wrap.appendChild(b);
     }
@@ -1699,27 +1993,29 @@
   });
 
   document.querySelectorAll(".seg-btn").forEach((b) => {
-    b.onclick = () => setMailboxFilter(b.dataset.mfilter);
+    b.onclick = () => setThreadFilter(b.dataset.tfilter);
   });
+
+  $("sidebarInboxBanner").onclick = () => switchTab("inbox");
 
   $("agentSearch").oninput = (e) => {
     agentSearchQuery = e.target.value;
     $("agentSearchClear").classList.toggle("hidden", !agentSearchQuery);
-    renderMailboxSidebar();
+    renderThreadSidebar();
   };
   $("agentSearchClear").onclick = () => {
     agentSearchQuery = "";
     $("agentSearch").value = "";
     $("agentSearchClear").classList.add("hidden");
-    renderMailboxSidebar();
+    renderThreadSidebar();
     $("agentSearch").focus();
   };
 
   $("backBtn").onclick = () => {
-    selectedMailbox = null;
+    selectedThread = null;
     try { history.pushState(null, "", "#"); } catch { location.hash = ""; }
     syncMobileChrome();
-    renderMailboxSidebar();
+    renderThreadSidebar();
   };
 
   $("threadSearchToggle").onclick = () => {
@@ -1735,12 +2031,6 @@
     if (threadSearchTimer) clearTimeout(threadSearchTimer);
     threadSearchTimer = setTimeout(() => loadThread(false), 180);
   };
-  $("threadScopeBtn").onclick = () => {
-    threadTwoWay = !threadTwoWay;
-    $("threadScopeBtn").classList.toggle("active", threadTwoWay);
-    $("threadScopeBtn").textContent = threadTwoWay ? "Two-way" : "Inbox only";
-    loadThread(false);
-  };
   $("threadUnreadBtn").onclick = () => {
     threadUnreadOnly = !threadUnreadOnly;
     $("threadUnreadBtn").classList.toggle("active", threadUnreadOnly);
@@ -1753,16 +2043,13 @@
   };
 
   $("markAllReadBtn").onclick = async () => {
-    if (!selectedMailbox) return;
-    const ids = threadMessages
-      .filter((m) => m.recipient === selectedMailbox && (m.state === "stored" || m.state === "handed_over"))
-      .map((m) => m.id);
-    if (ids.length) {
-      await api("/api/ack", { method: "POST", json: { ids, state: "read", as: sender } });
-    } else {
-      await api("/api/inbox?mailbox=" + encodeURIComponent(selectedMailbox) + "&unread=1&mark_read=1&limit=200");
-    }
-    await loadMailboxes();
+    const info = currentThreadInfo();
+    if (!info || info.kind === "peer") return;
+    const qs = new URLSearchParams({ unread: "1", mark_read: "1", limit: "200" });
+    for (const x of info.a) qs.append("a", x);
+    for (const y of info.b) qs.append("b", y);
+    await api("/api/inbox?" + qs.toString());
+    await loadThreads();
     await loadThread(false);
   };
 
@@ -1787,21 +2074,28 @@
   };
   $("sendBtn").onclick = () => sendCurrentMessage();
 
-  // Feed events
-  document.querySelectorAll("#tab-feed [data-ffilter]").forEach((b) => {
+  // Inbox events
+  document.querySelectorAll("#tab-inbox [data-ifilter]").forEach((b) => {
     b.onclick = () => {
-      feedFilter = b.dataset.ffilter;
-      document.querySelectorAll("#tab-feed [data-ffilter]").forEach((x) => {
+      inboxFilter = b.dataset.ifilter;
+      document.querySelectorAll("#tab-inbox [data-ifilter]").forEach((x) => {
         x.classList.toggle("active", x === b);
       });
-      loadGlobalFeed();
+      loadInbox();
     };
   });
-  let feedTimer = null;
-  $("feedSearch").oninput = (e) => {
-    feedSearchQuery = e.target.value;
-    if (feedTimer) clearTimeout(feedTimer);
-    feedTimer = setTimeout(() => loadGlobalFeed(), 180);
+  let inboxTimer = null;
+  $("inboxSearch").oninput = (e) => {
+    inboxSearchQuery = e.target.value;
+    if (inboxTimer) clearTimeout(inboxTimer);
+    inboxTimer = setTimeout(() => loadInbox(), 180);
+  };
+  $("inboxMarkAllBtn").onclick = async () => {
+    const qs = new URLSearchParams({ unread: "1", mark_read: "1", limit: "200" });
+    for (const m of getMeList()) qs.append("mailbox", m);
+    await api("/api/inbox?" + qs.toString());
+    await loadThreads();
+    await loadInbox();
   };
 
   // Channel events
@@ -1858,14 +2152,14 @@
   $("modalTo").onkeydown = (e) => {
     if (e.key === "Enter") {
       const mb = $("modalTo").value.trim();
-      if (mb) { closeNewMsgModal(); selectMailbox(mb); }
+      if (mb) { closeNewMsgModal(); openDmWith(mb); }
     }
   };
   $("modalOpenBtn").onclick = () => {
     const mb = $("modalTo").value.trim();
     if (!mb) return;
     closeNewMsgModal();
-    selectMailbox(mb);
+    openDmWith(mb);
   };
 
   // Auth events
@@ -1885,9 +2179,9 @@
     }
   };
 
-  // Keyboard shortcut: "/" focuses agent search on desktop
+  // Keyboard shortcut: "/" focuses thread search on desktop
   document.addEventListener("keydown", (e) => {
-    if (e.key === "/" && activeTab === "agents" && !["INPUT", "TEXTAREA"].includes(document.activeElement?.tagName || "")) {
+    if (e.key === "/" && activeTab === "threads" && !["INPUT", "TEXTAREA"].includes(document.activeElement?.tagName || "")) {
       e.preventDefault();
       $("agentSearch").focus();
     } else if (e.key === "Escape") {

@@ -302,6 +302,147 @@ function buildMailboxSummary() {
   );
 }
 
+function buildThreadsSummary(meList) {
+  const meSet = new Set(meList && meList.length ? meList : ["human", "phone"]);
+  const { listenersByMb, descByMb } = collectLiveListeners();
+  const rows = db
+    .prepare(
+      `SELECT id, sender, recipient, priority, title, body, state, created_at
+       FROM messages
+       ORDER BY id ASC`,
+    )
+    .all();
+
+  const threads = new Map();
+  let inboxUnread = 0;
+
+  const ensureDm = (peer) => {
+    const id = `dm:${peer}`;
+    if (!threads.has(id)) {
+      const listeners = listenersByMb.get(peer) || [];
+      threads.set(id, {
+        id,
+        kind: "dm",
+        peer,
+        a: [...meSet],
+        b: [peer],
+        total: 0,
+        unread: 0,
+        peer_unread: 0,
+        last_id: 0,
+        last_at: "",
+        last_sender: "",
+        last_recipient: "",
+        last_priority: "normal",
+        last_preview: "",
+        desc: descByMb.get(peer) || "",
+        live: listeners.length,
+        listeners,
+      });
+    }
+    return threads.get(id);
+  };
+
+  const ensurePeerPair = (x, y) => {
+    const [a, b] = x <= y ? [x, y] : [y, x];
+    const id = `pair:${a}|${b}`;
+    if (!threads.has(id)) {
+      const la = listenersByMb.get(a) || [];
+      const lb = listenersByMb.get(b) || [];
+      threads.set(id, {
+        id,
+        kind: "peer",
+        peer: `${a} ↔ ${b}`,
+        a: [a],
+        b: [b],
+        total: 0,
+        unread: 0,
+        peer_unread: 0,
+        last_id: 0,
+        last_at: "",
+        last_sender: "",
+        last_recipient: "",
+        last_priority: "normal",
+        last_preview: "",
+        desc: [descByMb.get(a), descByMb.get(b)].filter(Boolean).join(" · "),
+        live: la.length + lb.length,
+        listeners: [...la, ...lb],
+      });
+    }
+    return threads.get(id);
+  };
+
+  const ensureSelf = () => {
+    const id = "self:me";
+    if (!threads.has(id)) {
+      threads.set(id, {
+        id,
+        kind: "self",
+        peer: "Saved / Phone",
+        a: [...meSet],
+        b: [...meSet],
+        total: 0,
+        unread: 0,
+        peer_unread: 0,
+        last_id: 0,
+        last_at: "",
+        last_sender: "",
+        last_recipient: "",
+        last_priority: "normal",
+        last_preview: "",
+        desc: "Self-messages & phone alerts",
+        live: 0,
+        listeners: [],
+      });
+    }
+    return threads.get(id);
+  };
+
+  for (const m of rows) {
+    const sIsMe = meSet.has(m.sender);
+    const rIsMe = meSet.has(m.recipient);
+    const isUnread = m.state === "stored" || m.state === "handed_over";
+    if (rIsMe && isUnread) inboxUnread++;
+
+    let th;
+    if (sIsMe && rIsMe) {
+      th = ensureSelf();
+      if (isUnread) th.unread++;
+    } else if (sIsMe) {
+      th = ensureDm(m.recipient);
+      if (isUnread) th.peer_unread++;
+    } else if (rIsMe) {
+      th = ensureDm(m.sender);
+      if (isUnread) th.unread++;
+    } else {
+      th = ensurePeerPair(m.sender, m.recipient);
+      if (isUnread) th.unread++;
+    }
+
+    th.total++;
+    th.last_id = m.id;
+    th.last_at = m.created_at;
+    th.last_sender = m.sender;
+    th.last_recipient = m.recipient;
+    th.last_priority = m.priority || "normal";
+    th.last_preview = makePreview(m.title, m.body);
+  }
+
+  // Include every currently live non-me agent even before any message is sent.
+  for (const mb of listenersByMb.keys()) {
+    if (!meSet.has(mb)) ensureDm(mb);
+  }
+
+  const list = [...threads.values()].sort(
+    (x, y) =>
+      (y.unread > 0 ? 1 : 0) - (x.unread > 0 ? 1 : 0) ||
+      (y.live > 0 ? 1 : 0) - (x.live > 0 ? 1 : 0) ||
+      y.last_id - x.last_id ||
+      x.peer.localeCompare(y.peer),
+  );
+  return { me: [...meSet], inbox_unread: inboxUnread, threads: list };
+}
+
 function sendJson(res, status, obj) {
   if (res.writableEnded) return;
   const payload = JSON.stringify(obj) + "\n";
@@ -337,28 +478,43 @@ function readJsonBody(req) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let total = 0;
+    let settled = false;
+    const finish = (fn, val) => {
+      if (settled) return;
+      settled = true;
+      fn(val);
+    };
     req.on("data", (c) => {
       total += c.length;
       if (total > MAX_BODY_BYTES) {
-        reject(httpError(413, "request body too large"));
+        finish(reject, httpError(413, "request body too large"));
         req.destroy();
         return;
       }
       chunks.push(c);
     });
     req.on("end", () => {
-      if (total === 0) return resolve({});
+      if (total === 0) return finish(resolve, {});
+      let parsed;
       try {
-        resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+        parsed = JSON.parse(Buffer.concat(chunks).toString("utf8"));
       } catch {
-        reject(httpError(400, "invalid JSON body"));
+        return finish(reject, httpError(400, "invalid JSON body"));
       }
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        return finish(reject, httpError(400, "JSON body must be an object"));
+      }
+      finish(resolve, parsed);
     });
-    req.on("error", (err) => reject(err));
+    req.on("aborted", () => finish(reject, httpError(400, "request aborted")));
+    req.on("close", () => {
+      if (!req.complete) finish(reject, httpError(400, "request aborted"));
+    });
+    req.on("error", (err) => finish(reject, err));
   });
 }
 
-function fetchStoredForWaiter(mailboxList, confirmLater) {
+function fetchStoredForWaiter(mailboxList, confirmLater, asName = null) {
   if (!mailboxList.length) return [];
   const placeholders = mailboxList.map(() => "?").join(",");
   const rows = db
@@ -383,6 +539,13 @@ function fetchStoredForWaiter(mailboxList, confirmLater) {
       `UPDATE messages SET state = 'read', read_at = ? WHERE id = ? AND state = 'stored'`,
     );
     for (const r of rows) upd.run(ts, r.id);
+    const remaining_stored = remainingStoredMap(rows.map((r) => r.recipient));
+    broadcastSse("ack", {
+      ids: rows.map((r) => r.id),
+      state: "read",
+      as: asName || null,
+      remaining_stored,
+    });
     return rows.map((r) => ({ ...r, state: "read" }));
   }
 }
@@ -390,7 +553,7 @@ function fetchStoredForWaiter(mailboxList, confirmLater) {
 function notifyWaiters(recipient) {
   for (const w of Array.from(waiters)) {
     if (w.done || !w.mailboxes.has(recipient)) continue;
-    const rows = fetchStoredForWaiter([...w.mailboxes], w.confirmLater);
+    const rows = fetchStoredForWaiter([...w.mailboxes], w.confirmLater, w.asName);
     if (!rows.length) continue;
     w.done = true;
     clearTimeout(w.timer);
@@ -458,9 +621,18 @@ function handleSend(body) {
 
   if (key) {
     const existing = db
-      .prepare(`SELECT * FROM messages WHERE idempotency_key = ?`)
+      .prepare(
+        `SELECT id, sender, recipient, priority, title, body, reply_to, state, claimed_by, created_at
+         FROM messages WHERE idempotency_key = ?`,
+      )
       .get(key);
     if (existing) {
+      if (existing.sender !== from || existing.recipient !== to) {
+        throw httpError(
+          409,
+          "idempotency key already used for a different sender/recipient",
+        );
+      }
       return { duplicate: true, message: existing };
     }
   }
@@ -659,9 +831,19 @@ function handlePost(body) {
       : null;
   if (key) {
     const existing = db
-      .prepare(`SELECT * FROM posts WHERE idempotency_key = ?`)
+      .prepare(
+        `SELECT id, channel, sender, body, created_at FROM posts WHERE idempotency_key = ?`,
+      )
       .get(key);
-    if (existing) return { duplicate: true, post: existing };
+    if (existing) {
+      if (existing.channel !== channel || existing.sender !== from) {
+        throw httpError(
+          409,
+          "idempotency key already used for a different channel/sender",
+        );
+      }
+      return { duplicate: true, post: existing };
+    }
   }
   const ts = nowIso();
   const r = db
@@ -728,7 +910,7 @@ function handleWait(req, res, url) {
   }
 
   // Immediate delivery if messages are already queued.
-  const immediate = fetchStoredForWaiter(mailboxList, confirmLater);
+  const immediate = fetchStoredForWaiter(mailboxList, confirmLater, asName);
   if (immediate.length) {
     if (supersededAny) setImmediate(broadcastPresence);
     return sendJson(res, 200, { messages: immediate });
@@ -919,9 +1101,34 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 200, { mailboxes: buildMailboxSummary() });
       }
 
+      if (req.method === "GET" && pathname === "/api/threads") {
+        const meRaw = url.searchParams
+          .getAll("me")
+          .flatMap((s) => s.split(","))
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .map((m) => assertName(m, "me"));
+        return sendJson(res, 200, buildThreadsSummary(meRaw));
+      }
+
       if (req.method === "GET" && pathname === "/api/inbox") {
+        const pairA = url.searchParams
+          .getAll("a")
+          .flatMap((s) => s.split(","))
+          .map((s) => s.trim())
+          .filter(Boolean);
+        const pairB = url.searchParams
+          .getAll("b")
+          .flatMap((s) => s.split(","))
+          .map((s) => s.trim())
+          .filter(Boolean);
         const participant = url.searchParams.get("participant") || "";
-        const mailbox = url.searchParams.get("mailbox") || "*";
+        const rawMailboxes = url.searchParams
+          .getAll("mailbox")
+          .flatMap((s) => s.split(","))
+          .map((s) => s.trim())
+          .filter(Boolean);
+        const mailbox = rawMailboxes.length ? rawMailboxes[0] : "*";
         const unread = url.searchParams.get("unread") === "1";
         const markRead = url.searchParams.get("mark_read") === "1";
         const q = (url.searchParams.get("q") || "").trim();
@@ -933,14 +1140,36 @@ const server = http.createServer(async (req, res) => {
 
         const where = [];
         const params = [];
-        if (participant) {
+        let markReadRecipients = null;
+        if (pairA.length || pairB.length) {
+          if (!pairA.length || !pairB.length) {
+            throw httpError(400, "both ?a= and ?b= are required for pair queries");
+          }
+          const aList = [...new Set(pairA.map((m) => assertName(m, "a")))];
+          const bList = [...new Set(pairB.map((m) => assertName(m, "b")))];
+          const phA = aList.map(() => "?").join(",");
+          const phB = bList.map(() => "?").join(",");
+          where.push(
+            `((sender IN (${phA}) AND recipient IN (${phB})) OR (sender IN (${phB}) AND recipient IN (${phA})))`,
+          );
+          params.push(...aList, ...bList, ...bList, ...aList);
+          markReadRecipients = new Set(aList);
+        } else if (participant) {
           assertName(participant, "participant");
           where.push("(recipient = ? OR sender = ?)");
           params.push(participant, participant);
+          markReadRecipients = new Set([participant]);
+        } else if (rawMailboxes.length > 1 && !rawMailboxes.includes("*")) {
+          const mbList = [...new Set(rawMailboxes.map((m) => assertName(m, "mailbox")))];
+          const ph = mbList.map(() => "?").join(",");
+          where.push(`recipient IN (${ph})`);
+          params.push(...mbList);
+          markReadRecipients = new Set(mbList);
         } else if (mailbox !== "*") {
           assertName(mailbox, "mailbox");
           where.push("recipient = ?");
           params.push(mailbox);
+          markReadRecipients = new Set([mailbox]);
         }
         if (unread) {
           where.push("state IN ('stored','handed_over')");
@@ -966,7 +1195,7 @@ const server = http.createServer(async (req, res) => {
 
         const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : "";
         let rows;
-        if (!participant && mailbox !== "*" && unread && !q && !prioRaw) {
+        if (!pairA.length && !participant && mailbox !== "*" && unread && !q && !prioRaw) {
           rows = db
             .prepare(`SELECT * FROM messages ${whereSql} ORDER BY id ASC LIMIT ?`)
             .all(...params, limit);
@@ -984,6 +1213,9 @@ const server = http.createServer(async (req, res) => {
           const changedIds = [];
           const recipients = [];
           for (const r of rows) {
+            if (markReadRecipients && !markReadRecipients.has(r.recipient)) {
+              continue;
+            }
             if (r.state === "stored" || r.state === "handed_over") {
               upd.run(ts, r.id);
               r.state = "read";

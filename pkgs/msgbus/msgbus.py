@@ -17,10 +17,12 @@ import argparse
 import http.client
 import json
 import os
+import re
 import shlex
 import signal
 import socket
 import ssl
+import stat
 import subprocess
 import sys
 import time
@@ -57,10 +59,58 @@ def dirty_file_name(mailbox: str) -> str:
     return urllib.parse.quote(mailbox, safe="-_.")
 
 
+_ANSI_ESC_RE = re.compile(
+    r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]|\x1b[@-Z\\-_]"
+)
+_CTRL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+def sanitize_for_tty(text: str, force: bool = False) -> str:
+    if not text:
+        return text
+    if not force and not sys.stdout.isatty():
+        return text
+    cleaned = _ANSI_ESC_RE.sub("", text)
+    return _CTRL_RE.sub("", cleaned)
+
+
+def _warn_if_loose_perms(path: Path) -> None:
+    try:
+        mode = stat.S_IMODE(path.stat().st_mode)
+    except OSError:
+        return
+    if mode & 0o077:
+        print(
+            f"msgbus: warning: {path} has loose permissions ({mode:04o}); "
+            f"run `chmod 600 {path}`",
+            file=sys.stderr,
+        )
+
+
+def _assert_safe_url(url: str, token: str) -> None:
+    if not url or not token:
+        return
+    parsed = urllib.parse.urlsplit(url)
+    scheme = parsed.scheme.lower()
+    host = (parsed.hostname or "").lower()
+    if (
+        scheme == "http"
+        and host not in _LOOPBACK_HOSTS
+        and os.environ.get("MSGBUS_ALLOW_INSECURE_HTTP") != "1"
+    ):
+        raise SystemExit(
+            f"msgbus: refusing to send bearer token over plain http:// to "
+            f"non-loopback host {host!r} (use https:// or set "
+            f"MSGBUS_ALLOW_INSECURE_HTTP=1)"
+        )
+
+
 def load_config() -> Dict[str, Any]:
     cfg: Dict[str, Any] = {}
     p = config_path()
     if p.exists():
+        _warn_if_loose_perms(p)
         try:
             cfg = json.loads(p.read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
@@ -77,12 +127,14 @@ def load_config() -> Dict[str, Any]:
     ).strip()
 
     # On the hub host itself, auto-detect localhost + local 0600 token file.
-    if not url and local_token_path().exists():
+    local_tok = local_token_path()
+    if not url and local_tok.exists():
         port = os.environ.get("MSGBUS_PORT", "7780")
         url = f"http://127.0.0.1:{port}"
-    if not token and local_token_path().exists():
+    if not token and local_tok.exists():
+        _warn_if_loose_perms(local_tok)
         try:
-            token = local_token_path().read_text(encoding="utf-8").strip()
+            token = local_tok.read_text(encoding="utf-8").strip()
         except OSError:
             pass
 
@@ -116,6 +168,7 @@ def http_json(
     token = cfg["token"]
     if not url:
         raise TransportError("no MSGBUS_URL configured")
+    _assert_safe_url(url, token)
     full_url = url + path
     headers = {"Accept": "application/json"}
     if token:
@@ -188,8 +241,8 @@ def format_message(m: Dict[str, Any]) -> str:
         head += f" claimed_by={m['claimed_by']}"
     lines = [head]
     if m.get("title"):
-        lines.append(f"Title: {m['title']}")
-    lines.append(m.get("body", ""))
+        lines.append(f"Title: {sanitize_for_tty(str(m['title']))}")
+    lines.append(sanitize_for_tty(str(m.get("body", ""))))
     return "\n".join(lines)
 
 
@@ -223,6 +276,8 @@ def cmd_send(args: argparse.Namespace, cfg: Dict[str, Any], raw_argv: List[str])
             ssh_args += ["--title", payload["title"]]
         if args.reply_to is not None:
             ssh_args += ["--reply-to", str(args.reply_to)]
+        if args.json:
+            ssh_args.append("--json")
         return run_via_ssh(cfg, ssh_args, stdin_text=text)
     except HttpError as exc:
         raise SystemExit(f"msgbus send: {exc}")
@@ -302,7 +357,7 @@ def cmd_mailboxes(args: argparse.Namespace, cfg: Dict[str, Any], raw_argv: List[
         live_s = ", ".join(listeners) if listeners else "-"
         if len(live_s) > 20:
             live_s = live_s[:17] + "..."
-        desc_s = (r.get("desc") or "").strip()
+        desc_s = sanitize_for_tty((r.get("desc") or "").strip())
         print(
             f"{r['mailbox']:<24} {live_s:<22} {r['unread']:<8} {r['total']:<8} {r.get('last_at', ''):<26} {desc_s}".rstrip()
         )
@@ -549,6 +604,7 @@ def cmd_watch_daemon(args: argparse.Namespace, cfg: Dict[str, Any], _raw: List[s
     if not url:
         print("msgbus watch-daemon: no hub configured; exiting", file=sys.stderr)
         return 0
+    _assert_safe_url(url, token)
 
     wdir = watch_cache_dir()
     dirty_dir = wdir / "dirty"
@@ -681,6 +737,7 @@ def cmd_watch_daemon(args: argparse.Namespace, cfg: Dict[str, Any], _raw: List[s
     ssl_ctx = ssl.create_default_context() if scheme == "https" else None
 
     backoff = 1.0
+    last_http_err: Optional[Tuple[int, float]] = None
     try:
         while not stop[0]:
             conn: Optional[http.client.HTTPConnection] = None
@@ -702,7 +759,8 @@ def cmd_watch_daemon(args: argparse.Namespace, cfg: Dict[str, Any], _raw: List[s
                 conn.request("GET", req_path, headers=headers)
                 resp = conn.getresponse()
                 if resp.status != 200:
-                    raise TransportError(f"HTTP {resp.status}")
+                    raise HttpError(resp.status, f"HTTP {resp.status}")
+                last_http_err = None
 
                 ev_name = "message"
                 data_lines: List[str] = []
@@ -729,6 +787,22 @@ def cmd_watch_daemon(args: argparse.Namespace, cfg: Dict[str, Any], _raw: List[s
                             last_event_id = int(line[3:].strip())
                         except ValueError:
                             pass
+            except HttpError as exc:
+                now = time.monotonic()
+                if (
+                    last_http_err is None
+                    or last_http_err[0] != exc.status
+                    or now - last_http_err[1] >= 60.0
+                ):
+                    hint = " (check token/auth)" if exc.status in (401, 403) else ""
+                    print(
+                        f"msgbus watch-daemon: hub returned HTTP {exc.status}{hint}",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                    last_http_err = (exc.status, now)
+                if exc.status in (401, 403):
+                    backoff = max(backoff, 15.0)
             except (OSError, http.client.HTTPException, TransportError):
                 pass
             finally:
@@ -803,7 +877,10 @@ def cmd_feed(args: argparse.Namespace, cfg: Dict[str, Any], raw_argv: List[str])
         print(f"no posts in #{args.channel}")
         return 0
     for p in posts:
-        print(f"#{p['id']} [{p['sender']} @ {p['created_at']}]\n{p['body']}\n")
+        print(
+            f"#{p['id']} [{p['sender']} @ {p['created_at']}]\n"
+            f"{sanitize_for_tty(str(p['body']))}\n"
+        )
     return 0
 
 
@@ -857,7 +934,7 @@ def cmd_note_search(args: argparse.Namespace, cfg: Dict[str, Any], raw_argv: Lis
     for n in notes:
         print(
             f"--- note #{n['id']} [{n['tag']}] by {n['author']} @ {n['created_at']}\n"
-            f"{n['title']}\n{n['body']}\n"
+            f"{sanitize_for_tty(str(n['title']))}\n{sanitize_for_tty(str(n['body']))}\n"
         )
     return 0
 
@@ -907,14 +984,23 @@ def cmd_config(args: argparse.Namespace, _cfg: Dict[str, Any], _raw: List[str]) 
     if args.default_from is not None:
         cur["default_from"] = args.default_from.strip()
 
-    fd = os.open(str(p), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump(cur, f, indent=2)
-        f.write("\n")
-    os.chmod(p, 0o600)
+    tmp = p.with_name(f".{p.name}.{os.getpid()}.tmp")
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(cur, f, indent=2)
+            f.write("\n")
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, p)
+    except BaseException:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
     redacted = dict(cur)
     if "token" in redacted and redacted["token"]:
-        redacted["token"] = redacted["token"][:6] + "..."
+        redacted["token"] = "<redacted>"
     print(f"wrote {p} (0600): {json.dumps(redacted)}")
     return 0
 

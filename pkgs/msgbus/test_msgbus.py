@@ -608,6 +608,223 @@ class MsgbusTests(unittest.TestCase):
         self.assertIn("--desc", help_out)
         self.assertIn("retry forever", help_out)
 
+    def test_review_fixes_and_threads_inbox_api(self) -> None:
+        def api_req(method: str, path: str, raw_body: bytes = None):
+            req = urllib.request.Request(
+                f"{self.url}{path}",
+                data=raw_body,
+                headers={
+                    "Authorization": f"Bearer {self.token}",
+                    **({"Content-Type": "application/json"} if raw_body is not None else {}),
+                },
+                method=method,
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=3) as r:
+                    return r.status, json.loads(r.read().decode("utf-8"))
+            except urllib.error.HTTPError as exc:
+                raw = exc.read()
+                exc.close()
+                return exc.code, json.loads(raw.decode("utf-8")) if raw else {}
+
+        # 1. Item 10: readJsonBody rejects null / array / scalar with 400 (never 500).
+        for bad in (b"null", b"[]", b"123", b'"str"'):
+            code, _ = api_req("POST", "/api/send", bad)
+            self.assertEqual(code, 400, f"expected 400 for body {bad!r}, got {code}")
+
+        # 2. Item 11: idempotency duplicate returns identical narrow shape + rejects mismatch (409).
+        c1, r1 = api_req(
+            "POST", "/api/send",
+            json.dumps({"from": "human", "to": "agy:idem", "body": "hi", "key": "k-shape"}).encode(),
+        )
+        c2, r2 = api_req(
+            "POST", "/api/send",
+            json.dumps({"from": "human", "to": "agy:idem", "body": "hi", "key": "k-shape"}).encode(),
+        )
+        self.assertEqual((c1, c2), (200, 200))
+        self.assertEqual(set(r1["message"].keys()), set(r2["message"].keys()))
+        self.assertNotIn("idempotency_key", r2["message"])
+        c_mis, _ = api_req(
+            "POST", "/api/send",
+            json.dumps({"from": "human", "to": "agy:other", "body": "hi", "key": "k-shape"}).encode(),
+        )
+        self.assertEqual(c_mis, 409)
+
+        # Post idempotency shape + mismatch too.
+        cp1, rp1 = api_req(
+            "POST", "/api/post",
+            json.dumps({"channel": "ops", "from": "human", "body": "ok", "key": "p-shape"}).encode(),
+        )
+        cp2, rp2 = api_req(
+            "POST", "/api/post",
+            json.dumps({"channel": "ops", "from": "human", "body": "ok", "key": "p-shape"}).encode(),
+        )
+        self.assertEqual((cp1, cp2), (200, 200))
+        self.assertEqual(set(rp1["post"].keys()), set(rp2["post"].keys()))
+        cp_mis, _ = api_req(
+            "POST", "/api/post",
+            json.dumps({"channel": "other", "from": "human", "body": "ok", "key": "p-shape"}).encode(),
+        )
+        self.assertEqual(cp_mis, 409)
+
+        # 3. Item 7: /api/wait WITHOUT confirm_later=1 emits SSE ack so watch-daemon clears dirty.
+        mb_direct = "agy:direct-wait"
+        dirty_file = self.watch_dir / "dirty" / urllib.parse.quote(mb_direct, safe="-_.")
+        wd = subprocess.Popen(
+            [sys.executable, str(CLI), "watch-daemon", "--read-timeout", "3"],
+            env=self.cli_env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            deadline = time.monotonic() + 4.0
+            while time.monotonic() < deadline and not (self.watch_dir / "healthy").exists():
+                time.sleep(0.05)
+            self.cli("send", "--to", mb_direct, "--from", "human", "direct read test")
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline and not dirty_file.exists():
+                time.sleep(0.05)
+            self.assertTrue(dirty_file.exists())
+
+            code, wres = api_req("GET", f"/api/wait?mailbox={urllib.parse.quote(mb_direct)}&timeout=5")
+            self.assertEqual(code, 200)
+            self.assertEqual(wres["messages"][0]["state"], "read")
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline and dirty_file.exists():
+                time.sleep(0.05)
+            self.assertFalse(dirty_file.exists(), "dirty flag stuck after direct-read /api/wait")
+        finally:
+            self._stop_proc(wd)
+
+        # 4. Item 15: /api/inbox?participant=X&mark_read=1 must NOT mark outbound messages to others read.
+        m_in = json.loads(
+            self.cli("send", "--to", "agy:scope", "--from", "human", "--json", "to agent").stdout
+        )["message"]
+        m_out = json.loads(
+            self.cli("send", "--to", "human", "--from", "agy:scope", "--json", "from agent").stdout
+        )["message"]
+        code, _ = api_req("GET", "/api/inbox?participant=agy%3Ascope&mark_read=1")
+        self.assertEqual(code, 200)
+        self.assertEqual(
+            json.loads(self.cli("show", str(m_in["id"]), "--json").stdout)["message"]["state"],
+            "read",
+        )
+        self.assertEqual(
+            json.loads(self.cli("show", str(m_out["id"]), "--json").stdout)["message"]["state"],
+            "stored",
+        )
+
+        # 5. Canonical 1:1 /api/threads + pair-scoped /api/inbox?a=...&b=... + multi-mailbox inbox.
+        self.cli("send", "--to", "agy:alpha", "--from", "human", "hello alpha")
+        self.cli("send", "--to", "human", "--from", "agy:alpha", "reply on human")
+        self.cli("ping", "--from", "agy:alpha", "--title", "Alert", "ping on phone")
+        self.cli("send", "--to", "agy:alpha", "--from", "opencode", "peer review note")
+
+        code, th_data = api_req("GET", "/api/threads?me=human&me=phone")
+        self.assertEqual(code, 200)
+        by_id = {t["id"]: t for t in th_data["threads"]}
+        self.assertNotIn("dm:human", by_id)
+        self.assertNotIn("dm:phone", by_id)
+        self.assertIn("dm:agy:alpha", by_id)
+        self.assertEqual(by_id["dm:agy:alpha"]["total"], 3)
+        self.assertEqual(by_id["dm:agy:alpha"]["unread"], 2)
+        self.assertEqual(by_id["dm:agy:alpha"]["peer_unread"], 1)
+        self.assertIn("pair:agy:alpha|opencode", by_id)
+        self.assertEqual(by_id["pair:agy:alpha|opencode"]["kind"], "peer")
+        self.assertEqual(by_id["pair:agy:alpha|opencode"]["total"], 1)
+
+        # Pair query returns strictly the 3 messages between me={human,phone} and agy:alpha.
+        code, pair_res = api_req("GET", "/api/inbox?a=human&a=phone&b=agy%3Aalpha&mark_read=1")
+        self.assertEqual(code, 200)
+        self.assertEqual(len(pair_res["messages"]), 3)
+        # Mark-read on pair query only marked messages addressed to human/phone, leaving human->agy:alpha stored!
+        code, th_after = api_req("GET", "/api/threads?me=human&me=phone")
+        by_id2 = {t["id"]: t for t in th_after["threads"]}
+        self.assertEqual(by_id2["dm:agy:alpha"]["unread"], 0)
+        self.assertEqual(by_id2["dm:agy:alpha"]["peer_unread"], 1)
+
+        # 6. Item 8: msgbus config prints no token characters and atomically writes 0600.
+        cfg_file = Path(self.cli_env["XDG_CONFIG_HOME"]) / "msgbus" / "config.json"
+        cfg_file.parent.mkdir(parents=True, exist_ok=True)
+        cfg_file.write_text("{}\n", encoding="utf-8")
+        os.chmod(cfg_file, 0o644)
+        secret_tok = "abcdef1234567890fedcba0987654321"
+        r_cfg = self.cli("config", "--url", "https://hub.example", "--token", secret_tok)
+        self.assertNotIn("abcdef", r_cfg.stdout)
+        self.assertIn("<redacted>", r_cfg.stdout)
+        self.assertEqual(stat.S_IMODE(cfg_file.stat().st_mode), 0o600)
+
+        # 7. Item 12: refuse non-loopback http:// with token + warn on loose config perms.
+        bad_env = dict(self.cli_env)
+        bad_env["MSGBUS_URL"] = "http://10.0.0.5:7780"
+        bad_env["MSGBUS_TOKEN"] = secret_tok
+        r_http = subprocess.run(
+            [sys.executable, str(CLI), "status"],
+            env=bad_env,
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(r_http.returncode, 0)
+        self.assertIn("plain http://", r_http.stderr)
+
+        os.chmod(cfg_file, 0o644)
+        r_loose = self.cli("status")
+        self.assertIn("loose permissions", r_loose.stderr)
+        os.chmod(cfg_file, 0o600)
+
+        # 8. Item 14: watch-daemon logs HTTP 401 to stderr.
+        bad_tok_env = dict(self.cli_env)
+        bad_tok_env["MSGBUS_TOKEN"] = "wrong-token-value-1234567890"
+        wd_bad = subprocess.Popen(
+            [sys.executable, str(CLI), "watch-daemon", "--read-timeout", "2"],
+            env=bad_tok_env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            time.sleep(0.5)
+            wd_bad.terminate()
+            _, err_bad = wd_bad.communicate(timeout=4)
+            self.assertIn("HTTP 401", err_bad)
+            self.assertIn("check token/auth", err_bad)
+        finally:
+            self._stop_proc(wd_bad)
+
+        # 9. Items 9 & 13: SSH fallback forwards --json; TTY sanitizer strips ANSI/OSC escapes.
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("msgbus_mod", CLI)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        self.assertEqual(
+            mod.sanitize_for_tty("\x1b]0;pwn\x07\x1b[31mhello\x1b[0m\x00\n\tworld", force=True),
+            "hello\n\tworld",
+        )
+        captured = {}
+        orig_http = mod.http_json
+        orig_ssh = mod.run_via_ssh
+        orig_no_ssh = os.environ.pop("MSGBUS_NO_SSH_FALLBACK", None)
+        try:
+            def _fail_http(*_a, **_kw):
+                raise mod.TransportError("down")
+            def _fake_ssh(_cfg, argv, stdin_text=None):
+                captured["argv"] = argv
+                captured["stdin"] = stdin_text
+                return 0
+            mod.http_json = _fail_http
+            mod.run_via_ssh = _fake_ssh
+            ns = mod.build_parser().parse_args(["send", "--to", "phone", "--json", "hi"])
+            rc = mod.cmd_send(ns, {"url": self.url, "token": self.token, "ssh_host": "hub", "default_from": "mac"}, [])
+            self.assertEqual(rc, 0)
+            self.assertIn("--json", captured["argv"])
+        finally:
+            mod.http_json = orig_http
+            mod.run_via_ssh = orig_ssh
+            if orig_no_ssh is not None:
+                os.environ["MSGBUS_NO_SSH_FALLBACK"] = orig_no_ssh
+
 
 if __name__ == "__main__":
     unittest.main()
