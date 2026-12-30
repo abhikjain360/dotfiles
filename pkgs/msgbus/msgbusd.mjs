@@ -27,7 +27,9 @@ const DATA_DIR = path.resolve(
 );
 const HOST = process.env.MSGBUS_HOST || "127.0.0.1";
 const PORT = Number(process.env.MSGBUS_PORT || "7780");
+const TS_SOCKET_PATH = (process.env.MSGBUS_TS_SOCKET || "").trim();
 const TOKEN_PATH = path.join(DATA_DIR, "token");
+const TRUSTED_TS_USERS_PATH = path.join(DATA_DIR, "trusted_tailscale_users");
 const DB_PATH = path.join(DATA_DIR, "msgbus.sqlite");
 const UI_PATH = process.env.MSGBUS_UI_PATH || path.join(__dirname, "ui.html");
 const MAX_BODY_BYTES = 256 * 1024;
@@ -70,12 +72,141 @@ function loadOrCreateToken() {
 const API_TOKEN = loadOrCreateToken();
 const API_TOKEN_BUF = Buffer.from(API_TOKEN, "utf8");
 
-function checkAuth(req) {
+function loadTrustedTailscaleUsers() {
+  const users = new Set();
+  const rawEnv = process.env.MSGBUS_TRUSTED_TS_USERS || "";
+  for (const item of rawEnv.split(",")) {
+    const u = item.trim().toLowerCase();
+    if (u) users.add(u);
+  }
+  if (fs.existsSync(TRUSTED_TS_USERS_PATH)) {
+    try {
+      const text = fs.readFileSync(TRUSTED_TS_USERS_PATH, "utf8");
+      for (const rawLine of text.split(/\r?\n/)) {
+        const line = rawLine.replace(/#.*$/, "").trim().toLowerCase();
+        if (line) users.add(line);
+      }
+    } catch {}
+  }
+  return users;
+}
+
+const TRUSTED_TS_USERS = loadTrustedTailscaleUsers();
+
+function checkBearerToken(req) {
   const header = req.headers["authorization"] || "";
   if (typeof header !== "string" || !header.startsWith("Bearer ")) return false;
   const candidate = Buffer.from(header.slice(7).trim(), "utf8");
   if (candidate.length !== API_TOKEN_BUF.length) return false;
   return crypto.timingSafeEqual(candidate, API_TOKEN_BUF);
+}
+
+function isLoopbackHost(host) {
+  const h = String(host || "").toLowerCase();
+  return (
+    h === "localhost" ||
+    h.startsWith("localhost:") ||
+    h === "127.0.0.1" ||
+    h.startsWith("127.0.0.1:") ||
+    h === "[::1]" ||
+    h.startsWith("[::1]:")
+  );
+}
+
+function checkSameOriginCsrf(req, isTailscaleSocket) {
+  // 1. Custom header forces CORS preflight in browsers and blocks simple
+  //    forms, <img>/<script>, no-cors fetch, and top-level link navigations.
+  const xMsgbus = req.headers["x-msgbus"];
+  if (typeof xMsgbus !== "string" || !xMsgbus.trim()) {
+    return "missing X-Msgbus header";
+  }
+
+  // 2. If browser Fetch Metadata is present, strictly require same-origin.
+  const sfs = req.headers["sec-fetch-site"];
+  if (typeof sfs === "string" && sfs.trim().toLowerCase() !== "same-origin") {
+    return `disallowed Sec-Fetch-Site: ${sfs}`;
+  }
+
+  const rawHost =
+    (isTailscaleSocket && req.headers["x-forwarded-host"]) ||
+    req.headers["host"] ||
+    "";
+  const host = String(rawHost).split(",")[0].trim().toLowerCase();
+
+  // 3. If Origin is present, strictly require exact host + https (or loopback http).
+  const origin = req.headers["origin"];
+  if (typeof origin === "string" && origin.trim()) {
+    if (origin.trim().toLowerCase() === "null") {
+      return "disallowed null Origin";
+    }
+    let parsed;
+    try {
+      parsed = new URL(origin);
+    } catch {
+      return "invalid Origin";
+    }
+    if (!host || parsed.host.toLowerCase() !== host) {
+      return "Origin host mismatch";
+    }
+    const okProto =
+      parsed.protocol === "https:" ||
+      (parsed.protocol === "http:" && isLoopbackHost(host));
+    if (!okProto) {
+      return "disallowed Origin protocol";
+    }
+  }
+
+  // 4. If Referer is present, require exact host + protocol match too.
+  const referer = req.headers["referer"];
+  if (typeof referer === "string" && referer.trim()) {
+    let parsed;
+    try {
+      parsed = new URL(referer);
+    } catch {
+      return "invalid Referer";
+    }
+    if (!host || parsed.host.toLowerCase() !== host) {
+      return "Referer host mismatch";
+    }
+    const okProto =
+      parsed.protocol === "https:" ||
+      (parsed.protocol === "http:" && isLoopbackHost(host));
+    if (!okProto) {
+      return "disallowed Referer protocol";
+    }
+  }
+
+  // 5. POST endpoints must send application/json (blocks text/plain & form POSTs).
+  if (req.method === "POST") {
+    const ct = String(req.headers["content-type"] || "")
+      .toLowerCase()
+      .split(";")[0]
+      .trim();
+    if (ct !== "application/json") {
+      return "POST requires Content-Type: application/json";
+    }
+  }
+
+  return null;
+}
+
+function authenticateRequest(req, isTailscaleSocket) {
+  if (checkBearerToken(req)) {
+    return { ok: true, mode: "token", user: null };
+  }
+  if (isTailscaleSocket && TRUSTED_TS_USERS.size > 0) {
+    const tsUser = String(req.headers["tailscale-user-login"] || "")
+      .trim()
+      .toLowerCase();
+    if (tsUser && TRUSTED_TS_USERS.has(tsUser)) {
+      const csrfErr = checkSameOriginCsrf(req, isTailscaleSocket);
+      if (csrfErr) {
+        return { ok: false, status: 403, error: `forbidden: ${csrfErr}` };
+      }
+      return { ok: true, mode: "tailscale", user: tsUser };
+    }
+  }
+  return { ok: false, status: 401, error: "unauthorized" };
 }
 
 function nowIso() {
@@ -1034,7 +1165,7 @@ function loadUiHtml() {
   }
 }
 
-const server = http.createServer(async (req, res) => {
+async function handleRequest(req, res, isTailscaleSocket) {
   try {
     const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
     const pathname = url.pathname;
@@ -1046,6 +1177,9 @@ const server = http.createServer(async (req, res) => {
         "Cache-Control": "no-store",
         "X-Frame-Options": "DENY",
         "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "no-referrer",
+        "Content-Security-Policy":
+          "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
       });
       res.end(html);
       return;
@@ -1061,8 +1195,12 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname.startsWith("/api/")) {
-      if (!checkAuth(req)) {
-        return sendJson(res, 401, { error: "unauthorized" });
+      if (req.method === "OPTIONS") {
+        return sendJson(res, 403, { error: "cors preflight denied" });
+      }
+      const auth = authenticateRequest(req, isTailscaleSocket);
+      if (!auth.ok) {
+        return sendJson(res, auth.status, { error: auth.error });
       }
 
       if (req.method === "GET" && pathname === "/api/events") {
@@ -1366,6 +1504,8 @@ const server = http.createServer(async (req, res) => {
           total_notes: notes,
           sse_clients: sseClients.size,
           waiters: waiters.size,
+          auth_mode: auth.mode,
+          tailscale_user: auth.user,
         });
       }
 
@@ -1377,7 +1517,10 @@ const server = http.createServer(async (req, res) => {
     const status = err && Number.isInteger(err.status) ? err.status : 500;
     sendJson(res, status, { error: err?.message || "internal error" });
   }
-});
+}
+
+const server = http.createServer((req, res) => handleRequest(req, res, false));
+let tsServer = null;
 
 const reapTimer = setInterval(reapStaleHandedOver, REAP_INTERVAL_MS);
 reapTimer.unref();
@@ -1385,6 +1528,21 @@ reapTimer.unref();
 server.listen(PORT, HOST, () => {
   console.log(`msgbusd listening on http://${HOST}:${PORT} (data=${DATA_DIR})`);
 });
+
+if (TS_SOCKET_PATH) {
+  try {
+    fs.unlinkSync(TS_SOCKET_PATH);
+  } catch {}
+  tsServer = http.createServer((req, res) => handleRequest(req, res, true));
+  tsServer.listen(TS_SOCKET_PATH, () => {
+    try {
+      fs.chmodSync(TS_SOCKET_PATH, 0o600);
+    } catch {}
+    console.log(
+      `msgbusd listening on unix://${TS_SOCKET_PATH} (trusted_ts_users=${TRUSTED_TS_USERS.size})`,
+    );
+  });
+}
 
 function shutdown() {
   clearInterval(reapTimer);
@@ -1400,12 +1558,22 @@ function shutdown() {
       w.res.end();
     } catch {}
   }
-  server.close(() => {
+  let pending = tsServer ? 2 : 1;
+  const finish = () => {
+    pending--;
+    if (pending > 0) return;
+    if (TS_SOCKET_PATH) {
+      try {
+        fs.unlinkSync(TS_SOCKET_PATH);
+      } catch {}
+    }
     try {
       db.close();
     } catch {}
     process.exit(0);
-  });
+  };
+  server.close(finish);
+  if (tsServer) tsServer.close(finish);
   setTimeout(() => process.exit(0), 2000).unref();
 }
 

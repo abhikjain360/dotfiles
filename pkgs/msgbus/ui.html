@@ -499,16 +499,16 @@
   <section id="authView" class="hidden">
     <div class="auth-card">
       <div>
-        <h2>Connect to msgbus</h2>
-        <p class="muted" style="margin:4px 0 0;">Stored locally in this browser only.</p>
+        <h2 id="authTitle">Connect to msgbus</h2>
+        <p id="authSubtitle" class="muted" style="margin:4px 0 0;">Stored locally in this browser only.</p>
       </div>
       <div>
+        <label class="field-label" for="fromInput">Who are you? (sender name)</label>
+        <input id="fromInput" type="text" placeholder="human" value="human" style="width:100%;" />
+      </div>
+      <div id="tokenFieldWrap">
         <label class="field-label" for="tokenInput">Bearer token</label>
         <input id="tokenInput" type="password" placeholder="Paste bearer token" style="width:100%;" autocomplete="off" />
-      </div>
-      <div>
-        <label class="field-label" for="fromInput">Your sender name</label>
-        <input id="fromInput" type="text" placeholder="human" value="human" style="width:100%;" />
       </div>
       <div id="authErr" class="err-banner hidden"></div>
       <div style="display:flex; gap:8px; justify-content:flex-end;">
@@ -713,6 +713,8 @@
   // Persistent auth state
   let token = localStorage.getItem("msgbus_token") || "";
   let sender = localStorage.getItem("msgbus_from") || "human";
+  let authMode = "token";
+  let isAuthed = false;
 
   // App state
   let activeTab = "threads";
@@ -914,15 +916,21 @@
     wrap.classList.remove("hidden");
   }
 
+  function authHeaders(extra = {}) {
+    const headers = Object.assign({ "X-Msgbus": "1" }, extra);
+    if (token) headers.Authorization = "Bearer " + token;
+    return headers;
+  }
+
   async function api(path, opts = {}) {
-    const headers = Object.assign({ Authorization: "Bearer " + token }, opts.headers || {});
+    const headers = authHeaders(opts.headers || {});
     if (opts.json !== undefined) {
       headers["Content-Type"] = "application/json";
       opts.body = JSON.stringify(opts.json);
     }
     const res = await fetch(path, { method: opts.method || "GET", headers, body: opts.body });
     if (res.status === 401) {
-      showAuth("Unauthorized — check your bearer token.");
+      showAuth("Unauthorized — check your bearer token.", true);
       throw new Error("unauthorized");
     }
     const data = await res.json().catch(() => ({}));
@@ -941,13 +949,21 @@
     $("shell").classList.toggle("mobile-in-chat", inChat);
   }
 
-  function showAuth(errMsg = "") {
+  function showAuth(errMsg = "", fromUnauthorized = false) {
     stopStream();
+    if (fromUnauthorized) isAuthed = false;
     $("appBody").classList.add("hidden");
     $("desktopNav").classList.add("hidden");
     $("mobileNav").classList.add("hidden");
     $("authView").classList.remove("hidden");
-    $("cancelAuthBtn").classList.toggle("hidden", !token);
+    $("cancelAuthBtn").classList.toggle("hidden", !isAuthed);
+    const tsMode = authMode === "tailscale" && !fromUnauthorized;
+    $("authTitle").textContent = tsMode ? "Identity & settings" : "Connect to msgbus";
+    $("authSubtitle").textContent = tsMode
+      ? "Authenticated automatically via Tailscale — no token needed."
+      : "Stored locally in this browser only.";
+    $("tokenInput").placeholder = tsMode ? "Optional on Tailscale" : "Paste bearer token";
+    $("saveAuthBtn").textContent = tsMode ? "Save" : "Connect";
     $("tokenInput").value = token;
     $("fromInput").value = sender;
     const errEl = $("authErr");
@@ -963,6 +979,7 @@
   }
 
   function showApp() {
+    isAuthed = true;
     $("authView").classList.add("hidden");
     $("appBody").classList.remove("hidden");
     $("desktopNav").classList.remove("hidden");
@@ -1038,10 +1055,10 @@
     $("connDot").className = "dot warn";
     $("connLabel").textContent = isReconnect ? "reconnecting…" : "connecting…";
     try {
-      const headers = { Authorization: "Bearer " + token };
+      const headers = authHeaders();
       if (lastEventId > 0) headers["Last-Event-ID"] = String(lastEventId);
       const res = await fetch("/api/events?mailbox=*", { headers, signal });
-      if (res.status === 401) { showAuth("Invalid token."); return; }
+      if (res.status === 401) { showAuth("Invalid token.", true); return; }
       if (!res.ok || !res.body) throw new Error("HTTP " + res.status);
       sseBackoffMs = 1500;
       $("connDot").className = "dot live";
@@ -1083,7 +1100,7 @@
       sseBackoffMs = Math.min(sseBackoffMs * 2, 10000);
       sseReconnectTimer = setTimeout(() => {
         sseReconnectTimer = null;
-        if (!signal.aborted && token) startStream(true);
+        if (!signal.aborted && isAuthed) startStream(true);
       }, delay);
     }
   }
@@ -2197,19 +2214,20 @@
   };
 
   // Auth events
-  $("authBtn").onclick = () => showAuth();
-  $("cancelAuthBtn").onclick = () => { if (token) showApp(); };
+  $("authBtn").onclick = () => showAuth("", false);
+  $("cancelAuthBtn").onclick = () => { if (isAuthed) showApp(); };
   $("saveAuthBtn").onclick = async () => {
     token = $("tokenInput").value.trim();
     sender = $("fromInput").value.trim() || "human";
-    if (!token) { showAuth("Token is required."); return; }
-    localStorage.setItem("msgbus_token", token);
+    if (token) localStorage.setItem("msgbus_token", token);
+    else localStorage.removeItem("msgbus_token");
     localStorage.setItem("msgbus_from", sender);
     try {
-      await api("/api/status");
+      const st = await api("/api/status");
+      if (st && st.auth_mode) authMode = st.auth_mode;
       showApp();
     } catch (e) {
-      showAuth(e.message);
+      if (e.message !== "unauthorized") showAuth(e.message, !isAuthed);
     }
   };
 
@@ -2224,7 +2242,7 @@
   });
 
   function onHistoryNav() {
-    if (!token) return;
+    if (!isAuthed) return;
     const h = location.hash || "";
     if (h === lastNavHash) return;
     applyHash(true);
@@ -2232,8 +2250,32 @@
   window.addEventListener("popstate", onHistoryNav);
   window.addEventListener("hashchange", onHistoryNav);
 
-  if (token) showApp();
-  else showAuth();
+  async function boot() {
+    try {
+      const res = await fetch("/api/status", { headers: authHeaders() });
+      if (res.ok) {
+        const data = await res.json().catch(() => ({}));
+        authMode = data.auth_mode || (token ? "token" : "tailscale");
+        showApp();
+        return;
+      }
+      if (res.status === 401 && token) {
+        const retry = await fetch("/api/status", { headers: { "X-Msgbus": "1" } });
+        if (retry.ok) {
+          token = "";
+          localStorage.removeItem("msgbus_token");
+          const data = await retry.json().catch(() => ({}));
+          authMode = data.auth_mode || "tailscale";
+          showApp();
+          return;
+        }
+      }
+    } catch {}
+    if (token) showApp();
+    else showAuth("", true);
+  }
+
+  boot();
 })();
 </script>
 </body>

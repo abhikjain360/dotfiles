@@ -22,6 +22,7 @@ in
         Environment = [
           "MSGBUS_HOST=127.0.0.1"
           "MSGBUS_PORT=7780"
+          "MSGBUS_TS_SOCKET=%h/.local/state/msgbus/tailscale.sock"
         ];
         Restart = "always";
         RestartSec = 3;

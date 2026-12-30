@@ -1027,6 +1027,7 @@ const store = new Map([["msgbus_token", "tok123"], ["msgbus_from", "human"]]);
 const localStorage = {
   getItem: (k) => (store.has(k) ? store.get(k) : null),
   setItem: (k, v) => store.set(k, String(v)),
+  removeItem: (k) => store.delete(k),
 };
 
 const timers = [];
@@ -1263,6 +1264,289 @@ async function flush() {
         )
         self.assertEqual(r_ui.returncode, 0, f"UI harness failed:\n{r_ui.stdout}\n{r_ui.stderr}")
         self.assertIn("UI_HARNESS_OK", r_ui.stdout)
+
+    def test_tailscale_unix_socket_auth_and_csrf_guards(self) -> None:
+        # Start a dedicated daemon with MSGBUS_TS_SOCKET + trusted_tailscale_users allowlist.
+        ts_td = tempfile.TemporaryDirectory(prefix="msgbus-ts-")
+        ts_dir = Path(ts_td.name) / "data"
+        ts_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        (ts_dir / "trusted_tailscale_users").write_text(
+            "# personal tailnet login\nAlice@Example.com\n", encoding="utf-8"
+        )
+        os.chmod(ts_dir / "trusted_tailscale_users", 0o600)
+        ts_sock = Path(ts_td.name) / "tailscale.sock"
+        ts_port = free_port()
+        env = dict(os.environ)
+        env["MSGBUS_DATA_DIR"] = str(ts_dir)
+        env["MSGBUS_PORT"] = str(ts_port)
+        env["MSGBUS_HOST"] = "127.0.0.1"
+        env["MSGBUS_TS_SOCKET"] = str(ts_sock)
+        proc = subprocess.Popen(
+            ["node", str(DAEMON)],
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            deadline = time.monotonic() + 8.0
+            while time.monotonic() < deadline:
+                if ts_sock.exists():
+                    try:
+                        with urllib.request.urlopen(
+                            f"http://127.0.0.1:{ts_port}/health", timeout=0.5
+                        ) as r:
+                            if r.status == 200:
+                                break
+                    except OSError:
+                        pass
+                time.sleep(0.05)
+            else:
+                self.fail("msgbusd with MSGBUS_TS_SOCKET failed to start")
+
+            # 1. Socket permissions must be 0600 (blocks non-owner local services like clipper).
+            self.assertEqual(stat.S_IMODE(ts_sock.stat().st_mode), 0o600)
+
+            # 2. CSP header on GET / locks down framing and external origins.
+            with urllib.request.urlopen(f"http://127.0.0.1:{ts_port}/", timeout=2) as r:
+                csp = r.headers.get("Content-Security-Policy") or ""
+                self.assertIn("default-src 'none'", csp)
+                self.assertIn("frame-ancestors 'none'", csp)
+
+            # 3. Spoofing Tailscale-User-Login on TCP 127.0.0.1 MUST fail with 401!
+            spoof_req = urllib.request.Request(
+                f"http://127.0.0.1:{ts_port}/api/status",
+                headers={
+                    "Tailscale-User-Login": "alice@example.com",
+                    "X-Msgbus": "1",
+                },
+            )
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(spoof_req, timeout=2)
+            self.assertEqual(ctx.exception.code, 401)
+            ctx.exception.close()
+
+            # Helper for HTTP requests over the Unix domain socket.
+            import http.client
+
+            class UnixHTTPConnection(http.client.HTTPConnection):
+                def connect(self_c):
+                    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                    s.settimeout(3.0)
+                    s.connect(str(ts_sock))
+                    self_c.sock = s
+
+            def unix_req(method: str, path: str, headers: dict, body: bytes = None):
+                conn = UnixHTTPConnection("localhost")
+                try:
+                    conn.request(method, path, body=body, headers=headers)
+                    resp = conn.getresponse()
+                    raw = resp.read()
+                    hdrs = dict(resp.getheaders())
+                    data = json.loads(raw.decode("utf-8")) if raw else {}
+                    return resp.status, hdrs, data
+                finally:
+                    conn.close()
+
+            # 4. Missing or untrusted Tailscale-User-Login (e.g. Funnel / other user) -> 401.
+            st, _, _ = unix_req("GET", "/api/status", {"Host": "hub.ts.net", "X-Msgbus": "1"})
+            self.assertEqual(st, 401)
+            st, _, _ = unix_req(
+                "GET",
+                "/api/status",
+                {"Host": "hub.ts.net", "Tailscale-User-Login": "mallory@example.com", "X-Msgbus": "1"},
+            )
+            self.assertEqual(st, 401)
+
+            # 5. Trusted user WITHOUT X-Msgbus or with cross-site/evil Origin/Referer/non-JSON POST -> 403.
+            bad_cases = [
+                ("GET", "/api/status", {"Host": "hub.ts.net", "Tailscale-User-Login": "alice@example.com"}, None),
+                ("GET", "/api/status", {"Host": "hub.ts.net", "Tailscale-User-Login": "alice@example.com", "X-Msgbus": "1", "Sec-Fetch-Site": "cross-site"}, None),
+                ("GET", "/api/status", {"Host": "hub.ts.net", "Tailscale-User-Login": "alice@example.com", "X-Msgbus": "1", "Sec-Fetch-Site": "same-site"}, None),
+                ("GET", "/api/status", {"Host": "hub.ts.net", "Tailscale-User-Login": "alice@example.com", "X-Msgbus": "1", "Sec-Fetch-Site": "none"}, None),
+                ("GET", "/api/status", {"Host": "hub.ts.net", "Tailscale-User-Login": "alice@example.com", "X-Msgbus": "1", "Origin": "https://evil.example"}, None),
+                ("GET", "/api/status", {"Host": "hub.ts.net", "Tailscale-User-Login": "alice@example.com", "X-Msgbus": "1", "Origin": "null"}, None),
+                ("GET", "/api/status", {"Host": "hub.ts.net", "Tailscale-User-Login": "alice@example.com", "X-Msgbus": "1", "Origin": "http://hub.ts.net"}, None),
+                ("GET", "/api/status", {"Host": "hub.ts.net", "Tailscale-User-Login": "alice@example.com", "X-Msgbus": "1", "Referer": "https://evil.example/x"}, None),
+                ("POST", "/api/send", {"Host": "hub.ts.net", "Tailscale-User-Login": "alice@example.com", "X-Msgbus": "1", "Content-Type": "text/plain"}, b'{"from":"human","to":"phone","body":"hi"}'),
+                ("OPTIONS", "/api/send", {"Host": "hub.ts.net", "Origin": "https://evil.example"}, None),
+            ]
+            for method, path, hdrs, body in bad_cases:
+                code, resp_hdrs, _ = unix_req(method, path, hdrs, body)
+                self.assertEqual(code, 403, f"expected 403 for {method} {path} {hdrs}, got {code}")
+                self.assertNotIn("Access-Control-Allow-Origin", resp_hdrs)
+
+            # 6. Trusted user with strict same-origin headers (and X-Forwarded-Host proxy case) -> 200!
+            code, _, data = unix_req(
+                "GET",
+                "/api/status",
+                {
+                    "Host": "localhost",
+                    "X-Forwarded-Host": "hub.ts.net",
+                    "Tailscale-User-Login": "alice@example.com",
+                    "X-Msgbus": "1",
+                    "Sec-Fetch-Site": "same-origin",
+                    "Origin": "https://hub.ts.net",
+                },
+            )
+            self.assertEqual(code, 200)
+            self.assertEqual(data["auth_mode"], "tailscale")
+            self.assertEqual(data["tailscale_user"], "alice@example.com")
+
+            code, _, send_data = unix_req(
+                "POST",
+                "/api/send",
+                {
+                    "Host": "hub.ts.net",
+                    "Tailscale-User-Login": "alice@example.com",
+                    "X-Msgbus": "1",
+                    "Sec-Fetch-Site": "same-origin",
+                    "Origin": "https://hub.ts.net",
+                    "Content-Type": "application/json",
+                },
+                json.dumps({"from": "human", "to": "agy:test", "body": "hello ts"}).encode(),
+            )
+            self.assertEqual(code, 200)
+            self.assertEqual(send_data["message"]["body"], "hello ts")
+
+            # 7. UI zero-token Tailscale boot + SSE reconnect + Back nav when token === "".
+            ui_html = (ROOT / "ui.html").read_text(encoding="utf-8")
+            ui_script = ui_html[ui_html.rindex("<script>") + len("<script>"):ui_html.rindex("</script>")]
+            ts_harness = r"""
+const assert = require("node:assert/strict");
+const vm = require("node:vm");
+const scriptSrc = process.env.UI_SCRIPT;
+
+function makeClassList(initial = "") {
+  const set = new Set(initial.split(/\s+/).filter(Boolean));
+  return {
+    add: (...cs) => cs.forEach((c) => set.add(c)),
+    remove: (...cs) => cs.forEach((c) => set.delete(c)),
+    contains: (c) => set.has(c),
+    toggle: (c, force) => {
+      if (force === undefined) { if (set.has(c)) { set.delete(c); return false; } set.add(c); return true; }
+      if (force) { set.add(c); return true; }
+      set.delete(c); return false;
+    },
+    toString: () => [...set].join(" "),
+  };
+}
+function makeEl(tag, id = "", cls = "", dataset = {}) {
+  return {
+    tagName: tag.toUpperCase(), id, dataset: { ...dataset }, style: {}, value: "", placeholder: "",
+    disabled: false, title: "", scrollTop: 0, scrollHeight: 0, clientHeight: 100, children: [],
+    classList: makeClassList(cls),
+    get className() { return this.classList.toString(); },
+    set className(v) { this.classList = makeClassList(String(v || "")); },
+    _text: "", get textContent() { return this._text; },
+    set textContent(v) { this._text = String(v); if (v === "") this.children = []; },
+    appendChild(c) { this.children.push(c); return c; }, focus() {}, onclick: null, oninput: null, onkeydown: null,
+  };
+}
+const byId = new Map();
+const getEl = (id) => { if (!byId.has(id)) byId.set(id, makeEl("div", id)); return byId.get(id); };
+const navTabs = ["inbox", "threads", "channels", "notes"].map((tab) => makeEl("button", "nav-" + tab, "nav-tab", { tab }));
+const winListeners = new Map();
+const document = {
+  activeElement: null, getElementById: getEl, createElement: (t) => makeEl(t),
+  createTextNode: (t) => ({ nodeType: 3, textContent: String(t) }),
+  querySelectorAll: (sel) => (sel === ".nav-tab" ? navTabs : []),
+  addEventListener: () => {},
+};
+const location = { hash: "#threads" };
+const history = { pushState: (_s, _t, h) => { location.hash = h; } };
+// Start with a STALE cached token to verify auto-recovery into zero-token Tailscale mode!
+const store = new Map([["msgbus_token", "stale-bad-token"]]);
+const localStorage = {
+  getItem: (k) => (store.has(k) ? store.get(k) : null),
+  setItem: (k, v) => store.set(k, String(v)),
+  removeItem: (k) => store.delete(k),
+};
+const timers = [];
+let tid = 1;
+const seenHeaders = [];
+let sseCalls = 0;
+let sseResolve2 = null;
+
+async function fakeFetch(url, opts = {}) {
+  const hdrs = opts.headers || {};
+  seenHeaders.push({ url, hdrs });
+  assert.equal(hdrs["X-Msgbus"], "1", "every UI request must send X-Msgbus: 1 (" + url + ")");
+  if (url === "/api/status") {
+    if (hdrs.Authorization === "Bearer stale-bad-token") {
+      return { ok: false, status: 401, json: async () => ({ error: "unauthorized" }) };
+    }
+    return { ok: true, status: 200, json: async () => ({ ok: true, auth_mode: "tailscale" }) };
+  }
+  if (url.startsWith("/api/events")) {
+    sseCalls++;
+    const n = sseCalls;
+    return {
+      ok: true, status: 200,
+      body: { getReader: () => ({ read: () => n === 1 ? Promise.resolve({ done: true, value: undefined }) : new Promise((r) => { sseResolve2 = r; }) }) },
+    };
+  }
+  if (url.startsWith("/api/threads")) return { ok: true, status: 200, json: async () => ({ me: ["human", "phone"], inbox_unread: 0, threads: [] }) };
+  return { ok: true, status: 200, json: async () => ({ messages: [], channels: [], posts: [], notes: [] }) };
+}
+
+const ctx = vm.createContext({
+  window: { innerWidth: 1200, addEventListener: (ev, fn) => { if (!winListeners.has(ev)) winListeners.set(ev, []); winListeners.get(ev).push(fn); } },
+  document, location, history, localStorage, fetch: fakeFetch, AbortController, TextDecoder, TextEncoder, URLSearchParams,
+  setTimeout: (fn, ms) => { const id = tid++; timers.push({ id, fn, ms, cleared: false }); return id; },
+  clearTimeout: (id) => { for (const t of timers) if (t.id === id) t.cleared = true; },
+  navigator: { clipboard: { writeText: async () => {} } }, console,
+});
+
+async function flush() { for (let i = 0; i < 12; i++) await new Promise((r) => setImmediate(r)); }
+(async () => {
+  vm.runInContext(scriptSrc, ctx);
+  await flush();
+  assert.equal(store.has("msgbus_token"), false, "stale token must be cleared on Tailscale fallback");
+  assert.equal(getEl("authView").classList.contains("hidden"), true, "authView must stay hidden in Tailscale mode");
+  assert.equal(getEl("appBody").classList.contains("hidden"), false, "appBody must be visible in Tailscale mode");
+
+  // Clean EOF SSE reconnect must still fire when token === ""!
+  const rt = timers.find((t) => !t.cleared && t.ms >= 1000);
+  assert.ok(rt, "SSE reconnect timer must be scheduled even with empty token");
+  rt.fn();
+  await flush();
+  assert.equal(sseCalls, 2, "SSE must reconnect with empty token in Tailscale mode");
+
+  // Back/hash nav must still work when token === ""!
+  location.hash = "#inbox";
+  for (const fn of winListeners.get("popstate") || []) fn();
+  await flush();
+  assert.equal(getEl("tab-inbox").classList.contains("hidden"), false);
+
+  // Settings opens in Tailscale identity mode & saves without requiring a token.
+  getEl("authBtn").onclick();
+  assert.equal(getEl("authTitle").textContent, "Identity & settings");
+  assert.equal(getEl("cancelAuthBtn").classList.contains("hidden"), false);
+  getEl("fromInput").value = "abhik";
+  await getEl("saveAuthBtn").onclick();
+  await flush();
+  assert.equal(store.get("msgbus_from"), "abhik");
+  assert.equal(getEl("appBody").classList.contains("hidden"), false);
+
+  if (sseResolve2) sseResolve2({ done: true, value: undefined });
+  console.log("TS_UI_HARNESS_OK");
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+            ui_env = dict(os.environ)
+            ui_env["UI_SCRIPT"] = ui_script
+            r_ts_ui = subprocess.run(
+                ["node", "-e", ts_harness],
+                env=ui_env,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            self.assertEqual(r_ts_ui.returncode, 0, f"TS UI harness failed:\n{r_ts_ui.stdout}\n{r_ts_ui.stderr}")
+            self.assertIn("TS_UI_HARNESS_OK", r_ts_ui.stdout)
+        finally:
+            self._stop_proc(proc)
+            ts_td.cleanup()
 
 
 if __name__ == "__main__":

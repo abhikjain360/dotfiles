@@ -170,7 +170,7 @@ def http_json(
         raise TransportError("no MSGBUS_URL configured")
     _assert_safe_url(url, token)
     full_url = url + path
-    headers = {"Accept": "application/json"}
+    headers = {"Accept": "application/json", "X-Msgbus": "1"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
     data = None
@@ -758,6 +758,7 @@ def cmd_watch_daemon(args: argparse.Namespace, cfg: Dict[str, Any], _raw: List[s
                 headers = {
                     "Accept": "text/event-stream",
                     "Cache-Control": "no-cache",
+                    "X-Msgbus": "1",
                 }
                 if token:
                     headers["Authorization"] = f"Bearer {token}"
