@@ -225,6 +225,77 @@ class TestEndToEndBridge(unittest.TestCase):
             host.stderr.close()
             self.assertFalse(sock.exists(), "personal.sock was not cleaned up on host exit")
 
+    def test_remote_tunnel_eof_recovers_without_crashing_mcp(self):
+        import socket as sock_mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sock_dir = Path(tmp) / "socks"
+            sock_dir.mkdir(mode=0o700)
+            work_sock = sock_dir / "work.sock"
+            env = {**os.environ, "HELIUM_BRIDGE_SOCK_DIR": str(sock_dir)}
+
+            # Simulate ssh -R bound socket while Mac-side Helium work profile is closed (immediate EOF),
+            # then starts replying once Helium is opened.
+            ready_to_reply = threading.Event()
+            stop_srv = threading.Event()
+            srv = sock_mod.socket(sock_mod.AF_UNIX, sock_mod.SOCK_STREAM)
+            srv.bind(str(work_sock))
+            srv.listen(5)
+            srv.settimeout(0.2)
+
+            def serve():
+                while not stop_srv.is_set():
+                    try:
+                        conn, _ = srv.accept()
+                    except TimeoutError:
+                        continue
+                    except OSError:
+                        break
+                    with conn:
+                        if not ready_to_reply.is_set():
+                            # Immediately close without writing (ssh -R remote EOF).
+                            continue
+                        _ = conn.recv(4096)
+                        reply = {"ok": True, "result": {"profile": "work", "pages": []}}
+                        conn.sendall((json.dumps(reply) + "\n").encode("utf-8"))
+
+            t = threading.Thread(target=serve, daemon=True)
+            t.start()
+
+            mcp = subprocess.Popen(
+                [sys.executable, str(SCRIPT), "mcp", "--profile", "work"],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                env=env,
+            )
+            try:
+                def rpc(req):
+                    mcp.stdin.write(json.dumps(req) + "\n")
+                    mcp.stdin.flush()
+                    return json.loads(mcp.stdout.readline())
+
+                rpc({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
+                # First call hits EOF -> MCP returns clean error without crashing.
+                r1 = rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "list_pages", "arguments": {}}})
+                self.assertTrue(r1["result"].get("isError"))
+                self.assertIn("SSH tunnel", r1["result"]["content"][0]["text"])
+
+                # Next call after Helium "2 Work" connects succeeds on the same MCP session!
+                ready_to_reply.set()
+                r2 = rpc({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "list_pages", "arguments": {}}})
+                self.assertFalse(r2["result"].get("isError", False))
+                self.assertIn('"pages": []', r2["result"]["content"][0]["text"])
+            finally:
+                stop_srv.set()
+                srv.close()
+                t.join(timeout=3)
+                mcp.stdin.close()
+                mcp.stdout.close()
+                mcp.stderr.close()
+                mcp.wait(timeout=5)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -23,7 +23,6 @@ PROFILE_LABELS = {
     "personal": "1 Abhik",
     "work": "2 Work",
 }
-DEFAULT_SOCK_DIR = Path.home() / "Library" / "Caches" / "helium-bridge"
 MAX_NATIVE_FRAME = 16 * 1024 * 1024
 CHUNK_CHARS = 384 * 1024  # Safely under Chrome's 1 MB Native Messaging limit
 DEFAULT_RPC_TIMEOUT = 60.0
@@ -35,9 +34,17 @@ MCP_SUPPORTED_PROTOCOLS = (
 )
 
 
+def default_sock_dir() -> Path:
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Caches" / "helium-bridge"
+    xdg_cache = os.environ.get("XDG_CACHE_HOME")
+    base = Path(xdg_cache).expanduser() if xdg_cache else (Path.home() / ".cache")
+    return base / "helium-bridge"
+
+
 def socket_dir() -> Path:
     override = os.environ.get("HELIUM_BRIDGE_SOCK_DIR")
-    return Path(override).expanduser() if override else DEFAULT_SOCK_DIR
+    return Path(override).expanduser() if override else default_sock_dir()
 
 
 def socket_path(profile: str) -> Path:
@@ -366,15 +373,28 @@ async def rpc_call(
 
     try:
         req = {"tool": tool, "params": params or {}, "timeout": timeout}
-        writer.write(
-            (json.dumps(req, separators=(",", ":"), ensure_ascii=False) + "\n").encode(
-                "utf-8"
+        try:
+            writer.write(
+                (json.dumps(req, separators=(",", ":"), ensure_ascii=False) + "\n").encode(
+                    "utf-8"
+                )
             )
-        )
-        await writer.drain()
-        raw = await asyncio.wait_for(reader.readline(), timeout=timeout + 5.0)
+            await writer.drain()
+            raw = await asyncio.wait_for(reader.readline(), timeout=timeout + 5.0)
+        except (BrokenPipeError, ConnectionResetError, ConnectionError) as exc:
+            label = PROFILE_LABELS.get(profile, profile)
+            raise ConnectionError(
+                f"Helium Bridge host for '{profile}' ({label}) closed connection "
+                f"unexpectedly (make sure Helium '{label}' is open with Helium Bridge "
+                f"enabled, and if remote, that the SSH tunnel is connected)."
+            ) from exc
         if not raw:
-            raise ConnectionError("Helium Bridge host closed connection unexpectedly.")
+            label = PROFILE_LABELS.get(profile, profile)
+            raise ConnectionError(
+                f"Helium Bridge host for '{profile}' ({label}) closed connection "
+                f"unexpectedly (make sure Helium '{label}' is open with Helium Bridge "
+                f"enabled, and if remote, that the SSH tunnel is connected)."
+            )
         return json.loads(raw.decode("utf-8"))
     finally:
         try:

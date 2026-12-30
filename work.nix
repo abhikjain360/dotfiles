@@ -9,6 +9,7 @@
 let
   isLinux = pkgs.stdenv.hostPlatform.isLinux;
   podman = "${config.services.podman.package}/bin/podman";
+  heliumBridge = pkgs.callPackage ./pkgs/helium-bridge/helium-bridge.nix { };
 
   # Docker CLI shim backed by rootless Podman:
   # - Parses global flags so container-starting subcommands are still matched.
@@ -170,6 +171,7 @@ in
         exec ${nodejs_24}/bin/corepack pnpm "$@"
       '')
       dockerWrapper
+      heliumBridge
     ];
   };
 

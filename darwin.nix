@@ -1,7 +1,66 @@
-{ config, lib, ... }:
+{ config, lib, pkgs, ... }:
 
 let
   user = lib.escapeShellArg config.system.primaryUser;
+
+  # Reverse SSH Unix-socket tunnel for the Helium work-profile MCP bridge.
+  # Reads target host and remote socket dir from an unmanaged local 0600 file
+  # (~/.config/helium-bridge/remote-tunnel.env) so no work hostnames live in
+  # this public dotfiles repo. Uses Nix OpenSSH 10.6+ (Apple's /usr/bin/ssh
+  # 10.5p1 rejects finalized ssh-mldsa44-ed25519 keys).
+  heliumBridgeTunnel = pkgs.writeShellScript "helium-bridge-tunnel" ''
+    set -euo pipefail
+    CONF="$HOME/.config/helium-bridge/remote-tunnel.env"
+    [ -r "$CONF" ] || exit 0
+
+    TUNNEL_HOST=""
+    REMOTE_SOCK_DIR=""
+    LOCAL_SOCK="$HOME/Library/Caches/helium-bridge/work.sock"
+    while IFS='=' read -r k v || [ -n "${k:-}" ]; do
+      case "$k" in
+        "" | '#'*) continue ;;
+        TUNNEL_HOST) TUNNEL_HOST="$v" ;;
+        REMOTE_SOCK_DIR) REMOTE_SOCK_DIR="$v" ;;
+        LOCAL_SOCK) LOCAL_SOCK="$v" ;;
+      esac
+    done < "$CONF"
+
+    if ! [[ "$TUNNEL_HOST" =~ ^[A-Za-z0-9._-]+$ ]] || ! [[ "$REMOTE_SOCK_DIR" =~ ^/[A-Za-z0-9._/-]+$ ]]; then
+      echo "helium-bridge-tunnel: invalid TUNNEL_HOST or REMOTE_SOCK_DIR in $CONF" >&2
+      exit 1
+    fi
+
+    SSH="${pkgs.openssh}/bin/ssh"
+    mkdir -m 700 -p "$(dirname "$LOCAL_SOCK")"
+
+    "$SSH" \
+      -o BatchMode=yes \
+      -o ConnectTimeout=10 \
+      -o ControlMaster=no \
+      -o ControlPath=none \
+      -o ForwardAgent=no \
+      -o ForwardX11=no \
+      -o RequestTTY=no \
+      -o LogLevel=ERROR \
+      "$TUNNEL_HOST" \
+      "mkdir -m 700 -p '$REMOTE_SOCK_DIR' && chmod 700 '$REMOTE_SOCK_DIR' && rm -f '$REMOTE_SOCK_DIR/work.sock'"
+
+    exec "$SSH" \
+      -N -T \
+      -o BatchMode=yes \
+      -o ConnectTimeout=10 \
+      -o ControlMaster=no \
+      -o ControlPath=none \
+      -o ExitOnForwardFailure=yes \
+      -o ServerAliveInterval=15 \
+      -o ServerAliveCountMax=3 \
+      -o ForwardAgent=no \
+      -o ForwardX11=no \
+      -o RequestTTY=no \
+      -o LogLevel=ERROR \
+      -R "$REMOTE_SOCK_DIR/work.sock:$LOCAL_SOCK" \
+      "$TUNNEL_HOST"
+  '';
 
   # These preferences use CFPreferences' current-host scope. Resolve the host at
   # activation time so the same settings apply on every Mac, without UUIDs.
@@ -34,12 +93,6 @@ in
     {
       home.packages = [ heliumBridge ];
 
-      # ~/.codex/config.toml is intentionally left unmanaged (plain local file):
-      # Codex mutates it at runtime with local [projects.*] paths that should
-      # never live in this public dotfiles repo.
-      home.file.".local/bin/codex".source =
-        config.lib.file.mkOutOfStoreSymlink "${dotfiles}/codex/bin/codex";
-
       # Browserpass native messaging host for Helium (all profiles), backed by
       # Clipper (Touch ID on fetch) and KeePassXC work.kdbx.
       home.file."Library/Application Support/net.imput.helium/NativeMessagingHosts/com.github.browserpass.native.json".text =
@@ -71,8 +124,6 @@ in
       # file beside it, outside this repo.
       xdg.configFile."alauncher/config.toml".source =
         config.lib.file.mkOutOfStoreSymlink "${dotfiles}/alauncher/config.toml";
-
-      programs.zsh.shellAliases.codex = "$HOME/.local/bin/codex";
     };
 
   nix.enable = false;
@@ -192,6 +243,21 @@ in
       AbandonProcessGroup = true;
       StandardOutPath = "/tmp/ssh-load-keys.log";
       StandardErrorPath = "/tmp/ssh-load-keys.log";
+    };
+  };
+
+  launchd.user.agents.helium-bridge-tunnel = {
+    command = "${heliumBridgeTunnel}";
+    serviceConfig = {
+      RunAtLoad = true;
+      KeepAlive = {
+        PathState = {
+          "/Users/abhik/.config/helium-bridge/remote-tunnel.env" = true;
+        };
+      };
+      ThrottleInterval = 10;
+      StandardOutPath = "/Users/abhik/Library/Logs/helium-bridge-tunnel.log";
+      StandardErrorPath = "/Users/abhik/Library/Logs/helium-bridge-tunnel.log";
     };
   };
 
@@ -521,7 +587,6 @@ in
       "m1ddc"
       "mpv"
       "opus"
-      "pi-coding-agent"
       "pinentry-mac"
       "pkg-config"
       "scrcpy"
@@ -531,7 +596,6 @@ in
       "android-platform-tools"
       "android-studio"
       "calibre"
-      "codex"
       "chatgpt"
       "discord"
       "firefox"
