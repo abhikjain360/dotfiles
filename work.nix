@@ -108,6 +108,8 @@ in
     git.settings = {
       user.email = lib.mkForce "abhik.jain@luminovo.com";
       init.defaultBranch = lib.mkForce "master";
+      url."https://gitlab.com/".insteadOf = "git@gitlab.com:";
+      credential."https://gitlab.com".helper = "!${pkgs.glab}/bin/glab auth git-credential";
     };
   };
 }

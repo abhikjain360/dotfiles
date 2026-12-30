@@ -65,6 +65,7 @@ in
             xcolor
           ]
         ))
+        just
         sarasa-gothic
         typst
         watch
@@ -94,7 +95,6 @@ in
         (pkgs.callPackage ./pkgs/zimg/zimg.nix { })
       ]
       ++ lib.optionals isWork [
-        just
         sofka.packages.${pkgs.stdenv.hostPlatform.system}.sofka
         kubectl
       ];

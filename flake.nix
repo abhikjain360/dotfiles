@@ -73,7 +73,6 @@
               useUserPackages = true;
               extraSpecialArgs = hmArgs // {
                 gpgSign = true;
-                isWork = true;
               };
               users.abhik = {
                 imports = [
