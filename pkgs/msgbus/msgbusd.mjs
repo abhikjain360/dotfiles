@@ -1128,8 +1128,12 @@ const server = http.createServer(async (req, res) => {
           .flatMap((s) => s.split(","))
           .map((s) => s.trim())
           .filter(Boolean);
-        const mailbox = rawMailboxes.length ? rawMailboxes[0] : "*";
+        const hasWildcard = !rawMailboxes.length || rawMailboxes.includes("*");
         const unread = url.searchParams.get("unread") === "1";
+        const unreadForRaw = (url.searchParams.get("unread_for") || "").trim().toLowerCase();
+        if (unreadForRaw && !["a", "b", "any"].includes(unreadForRaw)) {
+          throw httpError(400, "unread_for must be 'a', 'b', or 'any'");
+        }
         const markRead = url.searchParams.get("mark_read") === "1";
         const q = (url.searchParams.get("q") || "").trim();
         const prioRaw = (url.searchParams.get("priority") || "").trim();
@@ -1141,38 +1145,56 @@ const server = http.createServer(async (req, res) => {
         const where = [];
         const params = [];
         let markReadRecipients = null;
+        let pairAList = null;
+        let pairBList = null;
         if (pairA.length || pairB.length) {
           if (!pairA.length || !pairB.length) {
             throw httpError(400, "both ?a= and ?b= are required for pair queries");
           }
-          const aList = [...new Set(pairA.map((m) => assertName(m, "a")))];
-          const bList = [...new Set(pairB.map((m) => assertName(m, "b")))];
-          const phA = aList.map(() => "?").join(",");
-          const phB = bList.map(() => "?").join(",");
+          pairAList = [...new Set(pairA.map((m) => assertName(m, "a")))];
+          pairBList = [...new Set(pairB.map((m) => assertName(m, "b")))];
+          const phA = pairAList.map(() => "?").join(",");
+          const phB = pairBList.map(() => "?").join(",");
           where.push(
             `((sender IN (${phA}) AND recipient IN (${phB})) OR (sender IN (${phB}) AND recipient IN (${phA})))`,
           );
-          params.push(...aList, ...bList, ...bList, ...aList);
-          markReadRecipients = new Set(aList);
+          params.push(...pairAList, ...pairBList, ...pairBList, ...pairAList);
+          markReadRecipients = new Set(pairAList);
         } else if (participant) {
           assertName(participant, "participant");
           where.push("(recipient = ? OR sender = ?)");
           params.push(participant, participant);
           markReadRecipients = new Set([participant]);
-        } else if (rawMailboxes.length > 1 && !rawMailboxes.includes("*")) {
+        } else if (!hasWildcard) {
           const mbList = [...new Set(rawMailboxes.map((m) => assertName(m, "mailbox")))];
-          const ph = mbList.map(() => "?").join(",");
-          where.push(`recipient IN (${ph})`);
-          params.push(...mbList);
+          if (mbList.length === 1) {
+            where.push("recipient = ?");
+            params.push(mbList[0]);
+          } else {
+            const ph = mbList.map(() => "?").join(",");
+            where.push(`recipient IN (${ph})`);
+            params.push(...mbList);
+          }
           markReadRecipients = new Set(mbList);
-        } else if (mailbox !== "*") {
-          assertName(mailbox, "mailbox");
-          where.push("recipient = ?");
-          params.push(mailbox);
-          markReadRecipients = new Set([mailbox]);
+        }
+        if (markRead && !markReadRecipients) {
+          throw httpError(
+            400,
+            "mark_read requires an explicit mailbox, participant, or a/b pair (not mailbox=*)",
+          );
         }
         if (unread) {
           where.push("state IN ('stored','handed_over')");
+          if (pairAList && pairBList) {
+            const scope = unreadForRaw || "a";
+            if (scope === "a") {
+              where.push(`recipient IN (${pairAList.map(() => "?").join(",")})`);
+              params.push(...pairAList);
+            } else if (scope === "b") {
+              where.push(`recipient IN (${pairBList.map(() => "?").join(",")})`);
+              params.push(...pairBList);
+            }
+          }
         }
         if (prioRaw) {
           const prios = prioRaw
@@ -1195,7 +1217,7 @@ const server = http.createServer(async (req, res) => {
 
         const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : "";
         let rows;
-        if (!pairA.length && !participant && mailbox !== "*" && unread && !q && !prioRaw) {
+        if (!pairA.length && !participant && !hasWildcard && unread && !q && !prioRaw) {
           rows = db
             .prepare(`SELECT * FROM messages ${whereSql} ORDER BY id ASC LIMIT ?`)
             .all(...params, limit);

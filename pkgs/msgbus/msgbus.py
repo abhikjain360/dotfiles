@@ -308,6 +308,11 @@ def cmd_quick_phone(
 
 
 def cmd_inbox(args: argparse.Namespace, cfg: Dict[str, Any], raw_argv: List[str]) -> int:
+    mb_parts = [m.strip() for m in (args.mailbox or "*").split(",") if m.strip()]
+    if args.mark_read and (not mb_parts or "*" in mb_parts):
+        raise SystemExit(
+            "msgbus inbox: --mark-read requires an explicit mailbox (not '*')"
+        )
     params = {"mailbox": args.mailbox, "limit": str(args.limit)}
     if args.unread:
         params["unread"] = "1"

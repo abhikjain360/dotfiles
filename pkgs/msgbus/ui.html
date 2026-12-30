@@ -735,8 +735,11 @@
   let selectedNoteTag = "";
 
   let sseAbort = null;
+  let sseReconnectTimer = null;
+  let sseBackoffMs = 1500;
   let lastEventId = 0;
   let reloadTimer = null;
+  let lastNavHash = null;
 
   function getMeList() {
     return [...new Set([sender || "human", "phone"])];
@@ -952,22 +955,34 @@
     else errEl.classList.add("hidden");
   }
 
+  function pushHash(targetHash) {
+    lastNavHash = targetHash;
+    if (location.hash !== targetHash) {
+      try { history.pushState(null, "", targetHash); } catch { location.hash = targetHash; }
+    }
+  }
+
   function showApp() {
     $("authView").classList.add("hidden");
     $("appBody").classList.remove("hidden");
     $("desktopNav").classList.remove("hidden");
     $("mobileNav").classList.remove("hidden");
-    applyHash();
+    sseBackoffMs = 1500;
+    applyHash(false);
     syncMobileChrome();
     refreshAll();
-    startStream();
+    startStream(false);
   }
 
-  function applyHash() {
+  function applyHash(doRefresh = true) {
     const h = location.hash || "";
+    lastNavHash = h;
     if (h === "#inbox") {
-      switchTab("inbox", false);
-      loadInbox();
+      switchTab("inbox", doRefresh, false);
+    } else if (h === "#channels") {
+      switchTab("channels", doRefresh, false);
+    } else if (h === "#notes") {
+      switchTab("notes", doRefresh, false);
     } else if (h.startsWith("#thread/")) {
       const tid = decodeURIComponent(h.slice(8));
       if (tid) openThreadById(tid, false);
@@ -986,16 +1001,16 @@
           openThreadById(threadIdForMessage(m), false);
         }).catch(() => {});
       }
-    } else if (h === "" || h === "#") {
-      if (window.innerWidth < 820) {
-        selectedThread = null;
-        syncMobileChrome();
-        renderThreadSidebar();
-      }
+    } else if (h === "#threads" || h === "" || h === "#") {
+      selectedThread = null;
+      switchTab("threads", doRefresh, false);
+      renderThreadSidebar();
+      updateThreadHeader();
     }
   }
 
   function stopStream() {
+    if (sseReconnectTimer) { clearTimeout(sseReconnectTimer); sseReconnectTimer = null; }
     if (sseAbort) { sseAbort.abort(); sseAbort = null; }
     $("connDot").className = "dot";
     $("connLabel").textContent = "offline";
@@ -1016,26 +1031,31 @@
     }, 120);
   }
 
-  async function startStream() {
+  async function startStream(isReconnect = false) {
     stopStream();
     sseAbort = new AbortController();
     const signal = sseAbort.signal;
     $("connDot").className = "dot warn";
-    $("connLabel").textContent = "connecting…";
+    $("connLabel").textContent = isReconnect ? "reconnecting…" : "connecting…";
     try {
       const headers = { Authorization: "Bearer " + token };
       if (lastEventId > 0) headers["Last-Event-ID"] = String(lastEventId);
       const res = await fetch("/api/events?mailbox=*", { headers, signal });
       if (res.status === 401) { showAuth("Invalid token."); return; }
       if (!res.ok || !res.body) throw new Error("HTTP " + res.status);
+      sseBackoffMs = 1500;
       $("connDot").className = "dot live";
       $("connLabel").textContent = sender;
+      if (isReconnect) refreshAll();
       const reader = res.body.getReader();
       const dec = new TextDecoder();
       let buf = "";
       while (true) {
         const { done, value } = await reader.read();
-        if (done) break;
+        if (done) {
+          if (signal.aborted) return;
+          throw new Error("stream closed");
+        }
         buf += dec.decode(value, { stream: true });
         let idx;
         while ((idx = buf.indexOf("\n\n")) !== -1) {
@@ -1059,7 +1079,12 @@
       if (signal.aborted) return;
       $("connDot").className = "dot err";
       $("connLabel").textContent = "reconnecting…";
-      setTimeout(() => { if (!signal.aborted && token) startStream(); }, 3000);
+      const delay = sseBackoffMs;
+      sseBackoffMs = Math.min(sseBackoffMs * 2, 10000);
+      sseReconnectTimer = setTimeout(() => {
+        sseReconnectTimer = null;
+        if (!signal.aborted && token) startStream(true);
+      }, delay);
     }
   }
 
@@ -1334,7 +1359,7 @@
 
   function openThreadById(id, pushUrl = true) {
     const found = threads.find((t) => t.id === id) || makeSyntheticThread(id);
-    switchTab("threads", false);
+    switchTab("threads", false, false);
     selectThread(found, pushUrl);
   }
 
@@ -1345,10 +1370,7 @@
     setComposePriority(t.kind === "self" ? "ping" : "normal");
 
     if (pushUrl) {
-      const targetHash = "#thread/" + encodeURIComponent(t.id);
-      if (location.hash !== targetHash) {
-        try { history.pushState(null, "", targetHash); } catch { location.hash = targetHash; }
-      }
+      pushHash("#thread/" + encodeURIComponent(t.id));
     }
 
     syncMobileChrome();
@@ -1433,7 +1455,10 @@
       for (const x of info.a) qs.append("a", x);
       for (const y of info.b) qs.append("b", y);
       qs.set("limit", "100");
-      if (threadUnreadOnly) qs.set("unread", "1");
+      if (threadUnreadOnly) {
+        qs.set("unread", "1");
+        qs.set("unread_for", info.kind === "peer" ? "any" : "a");
+      }
       if (threadAlertsOnly) qs.set("priority", "ping,ring");
       if (threadSearchQuery.trim()) qs.set("q", threadSearchQuery.trim());
 
@@ -1704,7 +1729,7 @@
         const card = document.createElement("div");
         card.className = "feed-card inbox-card-clickable" + (isUnread ? " unread" : "");
         card.onclick = () => {
-          try { history.pushState(null, "", "#msg/" + m.id); } catch { location.hash = "#msg/" + m.id; }
+          pushHash("#msg/" + m.id);
           openThreadById(tid, false);
         };
 
@@ -1914,13 +1939,21 @@
     });
   }
 
-  function switchTab(tab, doRefresh = true) {
+  function switchTab(tab, doRefresh = true, pushUrl = true) {
     activeTab = tab;
+    if (tab === "threads" && pushUrl) {
+      selectedThread = null;
+      renderThreadSidebar();
+      updateThreadHeader();
+    }
     document.querySelectorAll(".nav-tab").forEach((b) => {
       b.classList.toggle("active", b.dataset.tab === tab);
     });
     for (const t of ["inbox", "threads", "channels", "notes"]) {
       $("tab-" + t).classList.toggle("hidden", t !== tab);
+    }
+    if (pushUrl) {
+      pushHash("#" + tab);
     }
     syncMobileChrome();
     if (doRefresh) refreshAll();
@@ -2013,9 +2046,10 @@
 
   $("backBtn").onclick = () => {
     selectedThread = null;
-    try { history.pushState(null, "", "#"); } catch { location.hash = ""; }
+    pushHash("#threads");
     syncMobileChrome();
     renderThreadSidebar();
+    updateThreadHeader();
   };
 
   $("threadSearchToggle").onclick = () => {
@@ -2189,8 +2223,14 @@
     }
   });
 
-  window.addEventListener("popstate", () => { if (token) applyHash(); });
-  window.addEventListener("hashchange", () => { if (token) applyHash(); });
+  function onHistoryNav() {
+    if (!token) return;
+    const h = location.hash || "";
+    if (h === lastNavHash) return;
+    applyHash(true);
+  }
+  window.addEventListener("popstate", onHistoryNav);
+  window.addEventListener("hashchange", onHistoryNav);
 
   if (token) showApp();
   else showAuth();

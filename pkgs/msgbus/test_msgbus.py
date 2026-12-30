@@ -825,6 +825,445 @@ class MsgbusTests(unittest.TestCase):
             if orig_no_ssh is not None:
                 os.environ["MSGBUS_NO_SSH_FALLBACK"] = orig_no_ssh
 
+    def test_round2_inbox_guards_and_ui_logic(self) -> None:
+        def api_req(method: str, path: str):
+            req = urllib.request.Request(
+                f"{self.url}{path}",
+                headers={"Authorization": f"Bearer {self.token}"},
+                method=method,
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=3) as r:
+                    return r.status, json.loads(r.read().decode("utf-8"))
+            except urllib.error.HTTPError as exc:
+                raw = exc.read()
+                exc.close()
+                return exc.code, json.loads(raw.decode("utf-8")) if raw else {}
+
+        # Seed outbound (human -> agy:alpha), inbound (agy:alpha -> human/phone), and peer msgs.
+        m_out = json.loads(
+            self.cli("send", "--to", "agy:alpha", "--from", "human", "--json", "outbound queued").stdout
+        )["message"]
+        m_in_h = json.loads(
+            self.cli("send", "--to", "human", "--from", "agy:alpha", "--json", "inbound human").stdout
+        )["message"]
+        m_in_p = json.loads(
+            self.cli("ping", "--from", "agy:alpha", "--json", "inbound phone").stdout
+        )["message"]
+        m_p1 = json.loads(
+            self.cli("send", "--to", "agy:beta", "--from", "opencode", "--json", "peer 1").stdout
+        )["message"]
+        m_p2 = json.loads(
+            self.cli("send", "--to", "opencode", "--from", "agy:beta", "--json", "peer 2").stdout
+        )["message"]
+
+        # 1. Pair unread scoping (default & unread_for=a exclude outbound queued messages).
+        c, d_def = api_req("GET", "/api/inbox?a=human&a=phone&b=agy%3Aalpha&unread=1")
+        self.assertEqual(c, 200)
+        self.assertEqual([m["id"] for m in d_def["messages"]], [m_in_h["id"], m_in_p["id"]])
+
+        c, d_a = api_req("GET", "/api/inbox?a=human&a=phone&b=agy%3Aalpha&unread=1&unread_for=a")
+        self.assertEqual(c, 200)
+        self.assertEqual([m["id"] for m in d_a["messages"]], [m_in_h["id"], m_in_p["id"]])
+
+        c, d_b = api_req("GET", "/api/inbox?a=human&a=phone&b=agy%3Aalpha&unread=1&unread_for=b")
+        self.assertEqual(c, 200)
+        self.assertEqual([m["id"] for m in d_b["messages"]], [m_out["id"]])
+
+        c, d_any = api_req("GET", "/api/inbox?a=human&a=phone&b=agy%3Aalpha&unread=1&unread_for=any")
+        self.assertEqual(c, 200)
+        self.assertEqual(
+            [m["id"] for m in d_any["messages"]],
+            [m_out["id"], m_in_h["id"], m_in_p["id"]],
+        )
+
+        c_bad, _ = api_req("GET", "/api/inbox?a=human&b=agy%3Aalpha&unread=1&unread_for=bogus")
+        self.assertEqual(c_bad, 400)
+
+        # Peer thread unread_for=any returns both directions.
+        c, d_peer = api_req("GET", "/api/inbox?a=agy%3Abeta&b=opencode&unread=1&unread_for=any")
+        self.assertEqual(c, 200)
+        self.assertEqual([m["id"] for m in d_peer["messages"]], [m_p1["id"], m_p2["id"]])
+
+        # Mark read on DM pair clears incoming unread; Unread filter is now empty while outbound stays stored.
+        c, _ = api_req("GET", "/api/inbox?a=human&a=phone&b=agy%3Aalpha&unread=1&mark_read=1")
+        self.assertEqual(c, 200)
+        c, d_after = api_req("GET", "/api/inbox?a=human&a=phone&b=agy%3Aalpha&unread=1&unread_for=a")
+        self.assertEqual(c, 200)
+        self.assertEqual(d_after["messages"], [])
+        self.assertEqual(
+            json.loads(self.cli("show", str(m_out["id"]), "--json").stdout)["message"]["state"],
+            "stored",
+        )
+
+        # 2. Wildcard mark_read guard (API + CLI).
+        for path in (
+            "/api/inbox?mailbox=*&mark_read=1",
+            "/api/inbox?mark_read=1",
+            "/api/inbox?mailbox=human&mailbox=*&mark_read=1",
+        ):
+            code, _ = api_req("GET", path)
+            self.assertEqual(code, 400, f"expected 400 for {path}, got {code}")
+
+        cli_wild = self.cli("inbox", "--mark-read", check=False)
+        self.assertNotEqual(cli_wild.returncode, 0)
+        self.assertIn("explicit mailbox", cli_wild.stderr)
+        # Outbound message addressed to agy:alpha must still be stored!
+        self.assertEqual(
+            json.loads(self.cli("show", str(m_out["id"]), "--json").stdout)["message"]["state"],
+            "stored",
+        )
+
+        # 3. Direct Node harness exercising ui.html's <script> logic:
+        #    SSE clean EOF reconnect + refreshAll, tab hash sync/history, and unread_for scoping.
+        ui_html = (ROOT / "ui.html").read_text(encoding="utf-8")
+        marker_start = ui_html.rindex("<script>") + len("<script>")
+        marker_end = ui_html.rindex("</script>")
+        ui_script = ui_html[marker_start:marker_end]
+
+        harness = r"""
+const assert = require("node:assert/strict");
+const vm = require("node:vm");
+
+const scriptSrc = process.env.UI_SCRIPT;
+
+function makeClassList(initial = "") {
+  const set = new Set(initial.split(/\s+/).filter(Boolean));
+  return {
+    add: (...cs) => cs.forEach((c) => set.add(c)),
+    remove: (...cs) => cs.forEach((c) => set.delete(c)),
+    contains: (c) => set.has(c),
+    toggle: (c, force) => {
+      if (force === undefined) {
+        if (set.has(c)) { set.delete(c); return false; }
+        set.add(c); return true;
+      }
+      if (force) { set.add(c); return true; }
+      set.delete(c); return false;
+    },
+    toString: () => [...set].join(" "),
+  };
+}
+
+function makeEl(tag, id = "", cls = "", dataset = {}) {
+  const el = {
+    tagName: tag.toUpperCase(),
+    id,
+    dataset: { ...dataset },
+    style: {},
+    value: "",
+    placeholder: "",
+    disabled: false,
+    title: "",
+    scrollTop: 0,
+    scrollHeight: 0,
+    clientHeight: 100,
+    children: [],
+    classList: makeClassList(cls),
+    get className() { return this.classList.toString(); },
+    set className(v) { this.classList = makeClassList(String(v || "")); },
+    _text: "",
+    get textContent() { return this._text; },
+    set textContent(v) { this._text = String(v); if (v === "") this.children = []; },
+    appendChild(c) { this.children.push(c); return c; },
+    focus() {},
+    onclick: null,
+    oninput: null,
+    onkeydown: null,
+  };
+  return el;
+}
+
+const byId = new Map();
+function getEl(id) {
+  if (!byId.has(id)) byId.set(id, makeEl("div", id));
+  return byId.get(id);
+}
+
+const navTabs = ["inbox", "threads", "channels", "notes"].map((tab) =>
+  makeEl("button", "nav-" + tab, "nav-tab", { tab })
+);
+const segBtns = ["dms", "live", "peers", "all"].map((tf) =>
+  makeEl("button", "seg-" + tf, "seg-btn", { tfilter: tf })
+);
+const prioBtns = ["silent", "normal", "ping", "ring"].map((pr) =>
+  makeEl("button", "prio-" + pr, "prio-btn", { prio: pr })
+);
+const inboxFilterBtns = ["unread", "alerts", "all"].map((f) =>
+  makeEl("button", "if-" + f, "chip-toggle", { ifilter: f })
+);
+
+const docListeners = new Map();
+const winListeners = new Map();
+
+const document = {
+  activeElement: null,
+  getElementById: (id) => getEl(id),
+  createElement: (tag) => makeEl(tag),
+  createTextNode: (t) => ({ nodeType: 3, textContent: String(t) }),
+  querySelectorAll: (sel) => {
+    if (sel === ".nav-tab") return navTabs;
+    if (sel === ".seg-btn") return segBtns;
+    if (sel === ".prio-btn") return prioBtns;
+    if (sel === "#tab-inbox [data-ifilter]") return inboxFilterBtns;
+    return [];
+  },
+  addEventListener: (ev, fn) => {
+    if (!docListeners.has(ev)) docListeners.set(ev, []);
+    docListeners.get(ev).push(fn);
+  },
+};
+
+const location = { hash: "#thread/dm%3Aagy%3Aalpha" };
+const pushCalls = [];
+const history = {
+  pushState: (_s, _t, h) => {
+    pushCalls.push(h);
+    location.hash = h;
+  },
+};
+
+const store = new Map([["msgbus_token", "tok123"], ["msgbus_from", "human"]]);
+const localStorage = {
+  getItem: (k) => (store.has(k) ? store.get(k) : null),
+  setItem: (k, v) => store.set(k, String(v)),
+};
+
+const timers = [];
+let nextTimerId = 1;
+function fakeSetTimeout(fn, ms) {
+  const id = nextTimerId++;
+  timers.push({ id, fn, ms, cleared: false });
+  return id;
+}
+function fakeClearTimeout(id) {
+  for (const t of timers) if (t.id === id) t.cleared = true;
+}
+
+const fetchCalls = [];
+let sseCalls = 0;
+let sseResolveSecond = null;
+
+const threadsPayload = {
+  me: ["human", "phone"],
+  inbox_unread: 1,
+  threads: [
+    {
+      id: "dm:agy:alpha",
+      kind: "dm",
+      peer: "agy:alpha",
+      a: ["human", "phone"],
+      b: ["agy:alpha"],
+      total: 2,
+      unread: 1,
+      peer_unread: 1,
+      last_id: 2,
+      last_at: "2026-12-30T04:00:00Z",
+      last_sender: "agy:alpha",
+      last_recipient: "human",
+      last_preview: "hi",
+      desc: "Alpha agent",
+      live: 1,
+      listeners: ["a1"],
+    },
+    {
+      id: "pair:agy:alpha|opencode",
+      kind: "peer",
+      peer: "agy:alpha ↔ opencode",
+      a: ["agy:alpha"],
+      b: ["opencode"],
+      total: 1,
+      unread: 1,
+      peer_unread: 0,
+      last_id: 3,
+      last_at: "2026-12-30T04:01:00Z",
+      last_sender: "opencode",
+      last_recipient: "agy:alpha",
+      last_preview: "review",
+      desc: "",
+      live: 1,
+      listeners: ["a1"],
+    },
+  ],
+};
+
+async function fakeFetch(url, opts = {}) {
+  fetchCalls.push(url);
+  if (url.startsWith("/api/events")) {
+    sseCalls++;
+    const callNo = sseCalls;
+    let step = 0;
+    return {
+      ok: true,
+      status: 200,
+      body: {
+        getReader() {
+          return {
+            read() {
+              if (callNo === 1) {
+                if (step === 0) {
+                  step++;
+                  return Promise.resolve({
+                    done: false,
+                    value: new TextEncoder().encode("event: connected\ndata: {}\n\n"),
+                  });
+                }
+                // Simulate clean server shutdown (res.end() -> EOF without error).
+                return Promise.resolve({ done: true, value: undefined });
+              }
+              // Second stream stays open until aborted.
+              return new Promise((resolve) => {
+                sseResolveSecond = resolve;
+                if (opts.signal) {
+                  opts.signal.addEventListener("abort", () =>
+                    resolve({ done: true, value: undefined })
+                  );
+                }
+              });
+            },
+          };
+        },
+      },
+    };
+  }
+  if (url.startsWith("/api/threads")) {
+    return { ok: true, status: 200, json: async () => threadsPayload };
+  }
+  if (url.startsWith("/api/inbox")) {
+    return { ok: true, status: 200, json: async () => ({ messages: [] }) };
+  }
+  if (url.startsWith("/api/channels")) {
+    return { ok: true, status: 200, json: async () => ({ channels: [] }) };
+  }
+  if (url.startsWith("/api/feed")) {
+    return { ok: true, status: 200, json: async () => ({ posts: [] }) };
+  }
+  if (url.startsWith("/api/notes")) {
+    return { ok: true, status: 200, json: async () => ({ notes: [] }) };
+  }
+  return { ok: true, status: 200, json: async () => ({}) };
+}
+
+const windowObj = {
+  innerWidth: 1200,
+  addEventListener: (ev, fn) => {
+    if (!winListeners.has(ev)) winListeners.set(ev, []);
+    winListeners.get(ev).push(fn);
+  },
+};
+
+const ctx = vm.createContext({
+  window: windowObj,
+  document,
+  location,
+  history,
+  localStorage,
+  fetch: fakeFetch,
+  AbortController,
+  TextDecoder,
+  TextEncoder,
+  URLSearchParams,
+  setTimeout: fakeSetTimeout,
+  clearTimeout: fakeClearTimeout,
+  navigator: { clipboard: { writeText: async () => {} } },
+  console,
+});
+
+async function flush() {
+  for (let i = 0; i < 12; i++) await new Promise((r) => setImmediate(r));
+}
+
+(async () => {
+  vm.runInContext(scriptSrc, ctx);
+  await flush();
+
+  // Finding 1: clean EOF from first SSE stream must enter reconnect path + schedule timer.
+  assert.equal(sseCalls, 1);
+  assert.equal(getEl("connDot").className, "dot err");
+  assert.equal(getEl("connLabel").textContent, "reconnecting…");
+  const reconnectTimer = timers.find((t) => !t.cleared && t.ms >= 1000);
+  assert.ok(reconnectTimer, "expected SSE reconnect timer after clean EOF");
+
+  // Trigger reconnect timer -> reconnects, marks live, and triggers refreshAll (/api/threads).
+  const threadsBefore = fetchCalls.filter((u) => u.startsWith("/api/threads")).length;
+  reconnectTimer.fn();
+  await flush();
+  assert.equal(sseCalls, 2);
+  assert.equal(getEl("connDot").className, "dot live");
+  assert.equal(getEl("connLabel").textContent, "human");
+  const threadsAfter = fetchCalls.filter((u) => u.startsWith("/api/threads")).length;
+  assert.ok(threadsAfter > threadsBefore, "expected refreshAll() on SSE reconnect");
+
+  // Finding 3: Unread filter in DM thread passes unread_for=a; in peer thread passes unread_for=any.
+  fetchCalls.length = 0;
+  getEl("threadUnreadBtn").onclick();
+  await flush();
+  const dmReq = fetchCalls.find((u) => u.startsWith("/api/inbox?"));
+  assert.ok(dmReq && dmReq.includes("unread=1") && dmReq.includes("unread_for=a"), "DM unread req: " + dmReq);
+
+  // Navigate to peer thread via hashchange -> unread filter must pass unread_for=any.
+  fetchCalls.length = 0;
+  location.hash = "#thread/" + encodeURIComponent("pair:agy:alpha|opencode");
+  for (const fn of winListeners.get("popstate") || []) fn();
+  for (const fn of winListeners.get("hashchange") || []) fn();
+  await flush();
+  const peerReqs = fetchCalls.filter((u) => u.startsWith("/api/inbox?"));
+  assert.equal(peerReqs.length, 1, "popstate+hashchange should not double-load: " + JSON.stringify(peerReqs));
+  assert.ok(peerReqs[0].includes("unread=1") && peerReqs[0].includes("unread_for=any"), "Peer unread req: " + peerReqs[0]);
+
+  // Finding 2: top-level nav clicks update location.hash and Back restores previous tab/thread without pushing.
+  pushCalls.length = 0;
+  navTabs.find((b) => b.dataset.tab === "inbox").onclick();
+  await flush();
+  assert.equal(location.hash, "#inbox");
+  assert.equal(getEl("tab-inbox").classList.contains("hidden"), false);
+  assert.equal(getEl("tab-threads").classList.contains("hidden"), true);
+
+  navTabs.find((b) => b.dataset.tab === "channels").onclick();
+  await flush();
+  assert.equal(location.hash, "#channels");
+  assert.equal(getEl("tab-channels").classList.contains("hidden"), false);
+
+  navTabs.find((b) => b.dataset.tab === "notes").onclick();
+  await flush();
+  assert.equal(location.hash, "#notes");
+  assert.equal(getEl("tab-notes").classList.contains("hidden"), false);
+
+  navTabs.find((b) => b.dataset.tab === "threads").onclick();
+  await flush();
+  assert.equal(location.hash, "#threads");
+  assert.equal(getEl("tab-threads").classList.contains("hidden"), false);
+  assert.equal(getEl("threadEmpty").classList.contains("hidden"), false);
+
+  // Simulate Back to #inbox: must restore Inbox without pushing a new history entry.
+  const pushCountBeforeBack = pushCalls.length;
+  location.hash = "#inbox";
+  for (const fn of winListeners.get("popstate") || []) fn();
+  for (const fn of winListeners.get("hashchange") || []) fn();
+  await flush();
+  assert.equal(getEl("tab-inbox").classList.contains("hidden"), false);
+  assert.equal(pushCalls.length, pushCountBeforeBack);
+
+  // Cleanup open stream promise so node exits cleanly.
+  if (sseResolveSecond) sseResolveSecond({ done: true, value: undefined });
+  console.log("UI_HARNESS_OK");
+})().catch((e) => {
+  console.error(e);
+  process.exit(1);
+});
+"""
+        env = dict(os.environ)
+        env["UI_SCRIPT"] = ui_script
+        r_ui = subprocess.run(
+            ["node", "-e", harness],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual(r_ui.returncode, 0, f"UI harness failed:\n{r_ui.stdout}\n{r_ui.stderr}")
+        self.assertIn("UI_HARNESS_OK", r_ui.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
