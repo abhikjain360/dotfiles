@@ -8,6 +8,7 @@
 
 let
   isLinux = pkgs.stdenv.hostPlatform.isLinux;
+  cswap = pkgs.callPackage ./pkgs/cswap/cswap.nix { };
   heliumBridge = pkgs.callPackage ./pkgs/helium-bridge/helium-bridge.nix {
     profiles = [ "work" ];
   };
@@ -44,6 +45,7 @@ in
       (writeShellScriptBin "pnpm" ''
         exec ${nodejs_24}/bin/corepack pnpm "$@"
       '')
+      cswap
       dockerWrapper
       heliumBridge
       pagesServer
@@ -58,7 +60,7 @@ in
         After = [ "network-online.target" ];
       };
       Service = {
-        ExecStart = "${pkgs.callPackage ./pkgs/cswap/cswap-work.nix { }}/bin/cswap-work auto";
+        ExecStart = "${cswap}/bin/cswap auto";
         Restart = "always";
         RestartSec = 10;
       };

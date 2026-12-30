@@ -168,9 +168,6 @@ in
       ++ lib.optionals (!isServer) [
         podman
         podman-compose
-      ]
-      ++ lib.optionals isWork [
-        (pkgs.callPackage ./pkgs/cswap/cswap-work.nix { })
       ];
 
     # Build Rust with clang as the link driver and mold as the actual linker
