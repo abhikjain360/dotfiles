@@ -1,7 +1,8 @@
-{ writeShellApplication, jq }:
+{ lib, writers }:
 
-writeShellApplication {
-  name = "cl";
-  runtimeInputs = [ jq ];
-  text = builtins.readFile ./cl.sh;
-}
+writers.writePython3Bin "cl" {
+  flakeIgnore = [
+    "E501"
+    "W503"
+  ];
+} (lib.removePrefix "#!/usr/bin/env python3\n" (builtins.readFile ./cl.py))
