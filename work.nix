@@ -12,6 +12,7 @@ let
     profiles = [ "work" ];
   };
   workAlert = pkgs.callPackage ./pkgs/work-alert/work-alert.nix { };
+  pagesServer = pkgs.callPackage ./pkgs/pages-server/pages-server.nix { };
   dockerWrapper = pkgs.callPackage ./pkgs/docker-podman/docker-podman.nix {
     podman = config.services.podman.package;
   };
@@ -24,6 +25,7 @@ in
     };
 
     packages = with pkgs; [
+      age
       azure-cli
       bacon
       cargo-deny
@@ -44,6 +46,7 @@ in
       '')
       dockerWrapper
       heliumBridge
+      pagesServer
       workAlert
     ];
   };
@@ -58,6 +61,19 @@ in
         ExecStart = "${pkgs.callPackage ./pkgs/cswap/cswap-work.nix { }}/bin/cswap-work auto";
         Restart = "always";
         RestartSec = 10;
+      };
+      Install.WantedBy = [ "default.target" ];
+    };
+
+    user.services.pages-server = {
+      Unit = {
+        Description = "Local Unix-socket static page server";
+        ConditionPathExists = "%h/.config/pages/config.env";
+      };
+      Service = {
+        ExecStart = "${pagesServer}/bin/pages-server";
+        Restart = "on-failure";
+        RestartSec = 3;
       };
       Install.WantedBy = [ "default.target" ];
     };

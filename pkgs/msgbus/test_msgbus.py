@@ -19,7 +19,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 DAEMON = ROOT / "msgbusd.mjs"
 CLI = ROOT / "msgbus.py"
-AGY_HOOK = Path.home() / ".gemini" / "config" / "hooks" / "msgbus-hook.py"
+AGY_HOOK = Path.home() / ".gemini" / "config" / "hooks" / "msgbus-hook.ts"
 
 
 def free_port() -> int:
@@ -398,7 +398,7 @@ class MsgbusTests(unittest.TestCase):
 
         def run_hook(event: str, payload: dict) -> dict:
             r = subprocess.run(
-                [sys.executable, str(AGY_HOOK), "--event", event],
+                ["bun", str(AGY_HOOK), "--event", event],
                 input=json.dumps(payload),
                 env=self.cli_env,
                 capture_output=True,

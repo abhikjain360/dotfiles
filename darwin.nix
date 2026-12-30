@@ -4,6 +4,7 @@ let
   user = lib.escapeShellArg config.system.primaryUser;
   msgbus = pkgs.callPackage ./pkgs/msgbus/msgbus.nix { };
   heliumBridgeTunnel = pkgs.callPackage ./pkgs/helium-bridge/helium-bridge-tunnel.nix { };
+  localForward = pkgs.callPackage ./pkgs/local-forward/local-forward.nix { };
   workAlert = pkgs.callPackage ./pkgs/work-alert/work-alert.nix {
     msgbus = msgbus.cli;
   };
@@ -219,6 +220,36 @@ in
       ThrottleInterval = 10;
       StandardOutPath = "/Users/abhik/Library/Logs/helium-bridge-tunnel.log";
       StandardErrorPath = "/Users/abhik/Library/Logs/helium-bridge-tunnel.log";
+    };
+  };
+
+  launchd.user.agents.pages-forward = {
+    command = "${localForward}/bin/local-forward pages";
+    serviceConfig = {
+      RunAtLoad = true;
+      KeepAlive = {
+        PathState = {
+          "/Users/abhik/.config/local-forward/forwards.env" = true;
+        };
+      };
+      ThrottleInterval = 10;
+      StandardOutPath = "/Users/abhik/Library/Logs/pages-forward.log";
+      StandardErrorPath = "/Users/abhik/Library/Logs/pages-forward.log";
+    };
+  };
+
+  launchd.user.agents.extra-forwards = {
+    command = "${localForward}/bin/local-forward extra";
+    serviceConfig = {
+      RunAtLoad = true;
+      KeepAlive = {
+        PathState = {
+          "/Users/abhik/.config/local-forward/forwards.env" = true;
+        };
+      };
+      ThrottleInterval = 15;
+      StandardOutPath = "/Users/abhik/Library/Logs/extra-forwards.log";
+      StandardErrorPath = "/Users/abhik/Library/Logs/extra-forwards.log";
     };
   };
 
