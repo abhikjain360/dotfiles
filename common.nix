@@ -141,7 +141,6 @@ in
         htop
         jq
         lazyjj
-        msgbus.cli
         neovim
         nixfmt
         nodejs_24
@@ -166,6 +165,10 @@ in
         flamegraph
         mold # the fast linker itself + CLI; used by moldClang and by the cargo config below
         valgrind
+      ]
+      # Personal message bus CLI (never installed on Linux workserver).
+      ++ lib.optionals (!isWork || isDarwin) [
+        msgbus.cli
       ]
       # Container tooling for interactive hosts; headless boxes skip it.
       ++ lib.optionals (!isServer) [

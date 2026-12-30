@@ -11,6 +11,7 @@ let
   heliumBridge = pkgs.callPackage ./pkgs/helium-bridge/helium-bridge.nix {
     profiles = [ "work" ];
   };
+  workAlert = pkgs.callPackage ./pkgs/work-alert/work-alert.nix { };
   dockerWrapper = pkgs.callPackage ./pkgs/docker-podman/docker-podman.nix {
     podman = config.services.podman.package;
   };
@@ -43,6 +44,7 @@ in
       '')
       dockerWrapper
       heliumBridge
+      workAlert
     ];
   };
 

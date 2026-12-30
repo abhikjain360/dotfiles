@@ -2,7 +2,11 @@
 
 let
   user = lib.escapeShellArg config.system.primaryUser;
+  msgbus = pkgs.callPackage ./pkgs/msgbus/msgbus.nix { };
   heliumBridgeTunnel = pkgs.callPackage ./pkgs/helium-bridge/helium-bridge-tunnel.nix { };
+  workAlert = pkgs.callPackage ./pkgs/work-alert/work-alert.nix {
+    msgbus = msgbus.cli;
+  };
 
   # These preferences use CFPreferences' current-host scope. Resolve the host at
   # activation time so the same settings apply on every Mac, without UUIDs.
@@ -185,6 +189,21 @@ in
       AbandonProcessGroup = true;
       StandardOutPath = "/tmp/ssh-load-keys.log";
       StandardErrorPath = "/tmp/ssh-load-keys.log";
+    };
+  };
+
+  launchd.user.agents.work-alert-relay = {
+    command = "${workAlert}/bin/work-alert relay";
+    serviceConfig = {
+      RunAtLoad = true;
+      KeepAlive = {
+        PathState = {
+          "/Users/abhik/.config/helium-bridge/remote-tunnel.env" = true;
+        };
+      };
+      ThrottleInterval = 5;
+      StandardOutPath = "/Users/abhik/Library/Logs/work-alert-relay.log";
+      StandardErrorPath = "/Users/abhik/Library/Logs/work-alert-relay.log";
     };
   };
 

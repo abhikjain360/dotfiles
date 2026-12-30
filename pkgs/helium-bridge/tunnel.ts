@@ -17,12 +17,16 @@ export interface TunnelConfig {
   tunnelHost: string;
   remoteSockDir: string;
   localSock: string;
+  alertRemoteSockDir: string;
+  localAlertSock: string;
 }
 
 export function parseTunnelConfig(text: string, homeDir: string): TunnelConfig {
   let tunnelHost = "";
   let remoteSockDir = "";
   let localSock = join(homeDir, "Library", "Caches", "helium-bridge", "work.sock");
+  let alertRemoteSockDir = "";
+  let localAlertSock = join(homeDir, "Library", "Caches", "work-alert", "alert.sock");
 
   for (const rawLine of text.split(/\r?\n/)) {
     const line = rawLine.trim();
@@ -34,6 +38,8 @@ export function parseTunnelConfig(text: string, homeDir: string): TunnelConfig {
     if (key === "TUNNEL_HOST") tunnelHost = val;
     else if (key === "REMOTE_SOCK_DIR") remoteSockDir = val;
     else if (key === "LOCAL_SOCK") localSock = val;
+    else if (key === "ALERT_REMOTE_SOCK_DIR") alertRemoteSockDir = val;
+    else if (key === "LOCAL_ALERT_SOCK") localAlertSock = val;
   }
 
   if (!HOST_RE.test(tunnelHost)) {
@@ -45,8 +51,14 @@ export function parseTunnelConfig(text: string, homeDir: string): TunnelConfig {
   if (!ABS_PATH_RE.test(localSock)) {
     throw new Error(`invalid LOCAL_SOCK: ${JSON.stringify(localSock)}`);
   }
+  if (alertRemoteSockDir && !ABS_PATH_RE.test(alertRemoteSockDir)) {
+    throw new Error(`invalid ALERT_REMOTE_SOCK_DIR: ${JSON.stringify(alertRemoteSockDir)}`);
+  }
+  if (alertRemoteSockDir && !ABS_PATH_RE.test(localAlertSock)) {
+    throw new Error(`invalid LOCAL_ALERT_SOCK: ${JSON.stringify(localAlertSock)}`);
+  }
 
-  return { tunnelHost, remoteSockDir, localSock };
+  return { tunnelHost, remoteSockDir, localSock, alertRemoteSockDir, localAlertSock };
 }
 
 export function buildSshCommands(cfg: TunnelConfig, sshBin: string): {
@@ -64,12 +76,19 @@ export function buildSshCommands(cfg: TunnelConfig, sshBin: string): {
     "-o", "LogLevel=ERROR",
   ];
 
-  const remoteCleanup =
-    `mkdir -m 700 -p '${cfg.remoteSockDir}' && ` +
-    `chmod 700 '${cfg.remoteSockDir}' && ` +
-    `rm -f '${cfg.remoteSockDir}/work.sock'`;
+  const cleanupSteps = [
+    `mkdir -m 700 -p '${cfg.remoteSockDir}' && chmod 700 '${cfg.remoteSockDir}' && rm -f '${cfg.remoteSockDir}/work.sock'`,
+  ];
+  const forwards = ["-R", `${cfg.remoteSockDir}/work.sock:${cfg.localSock}`];
 
-  const prepCmd = [sshBin, ...baseOpts, cfg.tunnelHost, remoteCleanup];
+  if (cfg.alertRemoteSockDir) {
+    cleanupSteps.push(
+      `mkdir -m 700 -p '${cfg.alertRemoteSockDir}' && chmod 700 '${cfg.alertRemoteSockDir}' && rm -f '${cfg.alertRemoteSockDir}/alert.sock'`,
+    );
+    forwards.push("-R", `${cfg.alertRemoteSockDir}/alert.sock:${cfg.localAlertSock}`);
+  }
+
+  const prepCmd = [sshBin, ...baseOpts, cfg.tunnelHost, cleanupSteps.join(" && ")];
 
   const tunnelCmd = [
     sshBin,
@@ -79,7 +98,7 @@ export function buildSshCommands(cfg: TunnelConfig, sshBin: string): {
     "-o", "ExitOnForwardFailure=yes",
     "-o", "ServerAliveInterval=15",
     "-o", "ServerAliveCountMax=3",
-    "-R", `${cfg.remoteSockDir}/work.sock:${cfg.localSock}`,
+    ...forwards,
     cfg.tunnelHost,
   ];
 
@@ -107,6 +126,9 @@ async function main(): Promise<number> {
   }
 
   mkdirSync(dirname(cfg.localSock), { recursive: true, mode: 0o700 });
+  if (cfg.alertRemoteSockDir) {
+    mkdirSync(dirname(cfg.localAlertSock), { recursive: true, mode: 0o700 });
+  }
 
   const sshBin = process.env.HELIUM_BRIDGE_SSH_BIN || "ssh";
   const { prepCmd, tunnelCmd } = buildSshCommands(cfg, sshBin);
