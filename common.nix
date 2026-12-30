@@ -465,7 +465,6 @@ in
   manual.manpages.enable = false;
 
   xdg.configFile = {
-    beets.source = config.lib.file.mkOutOfStoreSymlink "${dotfiles}/beets";
     nvim.source = config.lib.file.mkOutOfStoreSymlink "${dotfiles}/nvim";
   };
 

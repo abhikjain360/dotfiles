@@ -54,7 +54,7 @@ RUN curl --proto '=https' --tlsv1.2 -sSf -L https://install.determinate.systems/
 ENV PATH=/nix/var/nix/profiles/default/bin:/root/.nix-profile/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 # Your home-manager config, at the same path it lives on your Mac so the
-# out-of-store symlinks (nvim/zellij/beets/codex) resolve identically.
+# out-of-store symlinks (nvim/zellij) resolve identically.
 COPY . /root/.config/home-manager
 
 # Build + activate the runpod generation using the flake-locked home-manager
