@@ -8,7 +8,9 @@
 
 let
   isLinux = pkgs.stdenv.hostPlatform.isLinux;
-  heliumBridge = pkgs.callPackage ./pkgs/helium-bridge/helium-bridge.nix { };
+  heliumBridge = pkgs.callPackage ./pkgs/helium-bridge/helium-bridge.nix {
+    profiles = [ "work" ];
+  };
   dockerWrapper = pkgs.callPackage ./pkgs/docker-podman/docker-podman.nix {
     podman = config.services.podman.package;
   };

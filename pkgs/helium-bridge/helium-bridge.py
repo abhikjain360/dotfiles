@@ -18,10 +18,13 @@ import time
 import uuid
 
 VERSION = "0.1.0"
-ALLOWED_PROFILES = frozenset({"personal", "work"})
-PROFILE_LABELS = {
+_ALL_PROFILE_LABELS = {
     "personal": "1 Abhik",
     "work": "2 Work",
+}
+ALLOWED_PROFILES = frozenset({"personal", "work"})
+PROFILE_LABELS = {
+    k: v for k, v in _ALL_PROFILE_LABELS.items() if k in ALLOWED_PROFILES
 }
 MAX_NATIVE_FRAME = 16 * 1024 * 1024
 CHUNK_CHARS = 384 * 1024  # Safely under Chrome's 1 MB Native Messaging limit
@@ -304,7 +307,10 @@ class NativeBridgeHost:
                         await self.write_native(
                             {
                                 "type": "error",
-                                "error": f"Profile {profile!r} is not in allowed list (personal, work).",
+                                "error": (
+                                    f"Profile {profile!r} is not in allowed list "
+                                    f"({', '.join(sorted(ALLOWED_PROFILES))})."
+                                ),
                             }
                         )
                         return 2
@@ -932,11 +938,11 @@ async def run_status(as_json: bool = False) -> int:
             pages = await rpc_call(prof, "list_pages", timeout=5.0)
             tab_count = len((pages.get("result") or {}).get("pages", []))
             report[prof] = {
+                **(res.get("result") or {}),
                 "connected": True,
                 "label": PROFILE_LABELS[prof],
                 "socket": str(spath),
                 "tabs": tab_count,
-                **(res.get("result") or {}),
             }
         except Exception as exc:
             report[prof] = {
@@ -974,7 +980,7 @@ def main(argv: list[str] | None = None) -> int:
 
     parser = argparse.ArgumentParser(
         prog="helium-bridge",
-        description="Local Native Messaging + MCP bridge for Helium browser (personal / work).",
+        description="Native Messaging + MCP bridge for Helium browser.",
     )
     sub = parser.add_subparsers(dest="cmd", required=True)
 
@@ -985,10 +991,10 @@ def main(argv: list[str] | None = None) -> int:
         "--profile",
         required=True,
         choices=sorted(ALLOWED_PROFILES),
-        help="Helium profile to target ('personal' = 1 Abhik, 'work' = 2 Work).",
+        help=f"Helium profile to target ({', '.join(sorted(ALLOWED_PROFILES))}).",
     )
 
-    p_status = sub.add_parser("status", help="Show connection status for personal and work profiles.")
+    p_status = sub.add_parser("status", help="Show connection status for configured Helium profile(s).")
     p_status.add_argument("--json", action="store_true", help="Output JSON.")
 
     p_call = sub.add_parser("call", help="Invoke a single browser tool directly from the CLI.")
