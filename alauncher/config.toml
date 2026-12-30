@@ -296,7 +296,7 @@ choices = true
 mode = "silent"
 run = '''
 if [ $# -eq 0 ]; then
-  sessions=$(zellij list-sessions --no-formatting 2>/dev/null) || sessions=""
+  sessions=$(zellij list-sessions --no-formatting 2>/dev/null | awk '!/\(EXITED/') || sessions=""
   has_a=0
   if printf '%s\n' "$sessions" | awk '{print $1}' | grep -Fxq "a"; then
     has_a=1
