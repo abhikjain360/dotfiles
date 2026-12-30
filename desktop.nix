@@ -2,8 +2,6 @@
   config,
   pkgs,
   lib,
-  isWork,
-  sofka,
   ...
 }:
 
@@ -93,10 +91,6 @@ in
         jdk17
         xournalppApp
         (pkgs.callPackage ./pkgs/zimg/zimg.nix { })
-      ]
-      ++ lib.optionals isWork [
-        sofka.packages.${pkgs.stdenv.hostPlatform.system}.sofka
-        kubectl
       ];
 
     activation = lib.optionalAttrs isDarwin {

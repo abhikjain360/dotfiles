@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Interactive Claude Code profile/model/effort/session launcher with per-dir memory."""
+"""Interactive Claude Code model/effort/session launcher with per-dir memory."""
 
 import json
 import os
@@ -52,9 +52,9 @@ def resolve_claude(home: Path) -> Optional[str]:
 
 def load_state(
     state_path: Path, pwd: str, home_str: str
-) -> Tuple[List[str], Optional[Tuple[str, str, str, str]], Optional[Tuple[str, str]], Optional[str]]:
+) -> Tuple[List[str], Optional[Tuple[str, str, str]], Optional[Tuple[str, str]], Optional[str]]:
     saved: List[str] = []
-    found: Optional[Tuple[str, str, str, str]] = None
+    found: Optional[Tuple[str, str, str]] = None
     last: Optional[Tuple[str, str]] = None
     matched_session: Optional[str] = None
     longest = -1
@@ -76,7 +76,7 @@ def load_state(
         if d == pwd or (pwd.startswith(d + "/") and d.startswith(home_str + "/")):
             if len(d) > longest:
                 longest = len(d)
-                found = (p, c, m, e)
+                found = (c, m, e)
         if d == pwd:
             matched_session = s or "new"
         else:
@@ -167,12 +167,10 @@ def read_key(fd: int) -> str:
 def pick_interactive(
     values: Dict[str, str],
     rows: Sequence[str],
-    profiles: Sequence[str],
     pwd: str,
     home_str: str,
 ) -> Optional[int]:
     opts_map: Dict[str, Sequence[str]] = {
-        "profile": profiles,
         "chrome": ("off", "on"),
         "model": ("fable", "opus", "sonnet", "haiku"),
         "effort": ("low", "medium", "high", "xhigh", "max"),
@@ -308,20 +306,11 @@ def main(argv: Sequence[str]) -> int:
     home = Path.home()
     home_str = str(home)
     pwd = get_pwd()
-    pwd_real = str(Path(pwd).resolve())
-    work_dir = home / "work" / ".claude-config"
-    has_work = work_dir.is_dir()
-    work_root_real = str((home / "work").resolve()) if (home / "work").exists() else str(home / "work")
 
     state_base = Path(os.environ.get("XDG_STATE_HOME") or (home / ".local" / "state"))
     state_path = state_base / "cl" / "dirs.tsv"
 
-    profiles = ["personal"]
-    if has_work:
-        profiles.append("work")
-
     values: Dict[str, str] = {
-        "profile": "work" if (pwd_real == work_root_real or pwd_real.startswith(work_root_real + "/")) and has_work else "personal",
         "chrome": "off",
         "model": "opus",
         "effort": "xhigh",
@@ -332,11 +321,9 @@ def main(argv: Sequence[str]) -> int:
     if matched_session is not None:
         values["session"] = matched_session
     if found is not None:
-        values["profile"], values["chrome"], values["model"], values["effort"] = found
+        values["chrome"], values["model"], values["effort"] = found
     elif last is not None:
         values["model"], values["effort"] = last
-    if not has_work:
-        values["profile"] = "personal"
 
     ui = True
     given: Set[str] = set()
@@ -347,10 +334,7 @@ def main(argv: Sequence[str]) -> int:
     while i < len(argv):
         a = argv[i]
         i += 1
-        if a in ("personal", "work"):
-            values["profile"] = a
-            given.add("profile")
-        elif a in ("chrome", "nochrome", "no-chrome"):
+        if a in ("chrome", "nochrome", "no-chrome"):
             values["chrome"] = "on" if a == "chrome" else "off"
             given.add("chrome")
         elif a in ("fable", "opus", "sonnet", "haiku", "--model"):
@@ -385,19 +369,11 @@ def main(argv: Sequence[str]) -> int:
                 break
             rest.append(a)
 
-    if values["profile"] == "work" and not has_work:
-        print(f"cl: no work profile at {work_dir}", file=sys.stderr)
-        return 1
-
-    all_rows = [
-        name
-        for name in ("profile", "chrome", "model", "effort", "session")
-        if not (name == "profile" and len(profiles) < 2)
-    ]
-    rows = [name for name in all_rows if name not in given] or all_rows
+    all_rows = ("chrome", "model", "effort", "session")
+    rows = [name for name in all_rows if name not in given] or list(all_rows)
 
     if ui and not sub and sys.stdin.isatty() and sys.stdout.isatty():
-        exit_code = pick_interactive(values, rows, profiles, pwd, home_str)
+        exit_code = pick_interactive(values, rows, pwd, home_str)
         if exit_code is not None:
             return exit_code
 
@@ -406,18 +382,13 @@ def main(argv: Sequence[str]) -> int:
         print("cl: claude binary not found", file=sys.stderr)
         return 127
 
-    if values["profile"] == "work":
-        os.environ["CLAUDE_CONFIG_DIR"] = str(work_dir)
-    else:
-        os.environ.pop("CLAUDE_CONFIG_DIR", None)
-
     if sub:
         os.execv(real, [real, *rest])
 
     save_state(
         state_path,
         saved,
-        (pwd, values["profile"], values["chrome"], values["model"], values["effort"], values["session"]),
+        (pwd, "personal", values["chrome"], values["model"], values["effort"], values["session"]),
     )
 
     if is_same_dir(pwd, home_str):

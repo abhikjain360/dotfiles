@@ -159,8 +159,8 @@ in
         mold # the fast linker itself + CLI; used by moldClang and by the cargo config below
         valgrind
       ]
-      # Personal message bus & security-sweep CLIs (never installed on Linux workserver).
-      ++ lib.optionals (!isWork || isDarwin) [
+      # Personal message bus & security-sweep CLIs (never installed on workserver).
+      ++ lib.optionals (!isWork) [
         msgbus.cli
         (pkgs.callPackage ./pkgs/security-sweep/security-sweep.nix { })
       ]
