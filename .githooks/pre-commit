@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(git rev-parse --show-toplevel)"
+BUN="/etc/profiles/per-user/${USER}/bin/bun"
+if [ ! -x "$BUN" ]; then
+  BUN="$HOME/.nix-profile/bin/bun"
+fi
+if [ ! -x "$BUN" ]; then
+  BUN="$(command -v bun || true)"
+fi
+if [ -z "$BUN" ]; then
+  echo "pre-commit: bun not found on PATH; skipping PII guard" >&2
+  exit 0
+fi
+
+exec "$BUN" "$ROOT/pkgs/git-hooks/pre-commit-pii-guard.ts"

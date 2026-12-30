@@ -1,4 +1,14 @@
-KNOWN_HOSTS=(laptop netcup compiler5)
+# Load untracked host aliases from ~/.config/dotfiles/local.env (ZM_HOSTS).
+LOCAL_ENV="${XDG_CONFIG_HOME:-$HOME/.config}/dotfiles/local.env"
+if [[ -r "$LOCAL_ENV" ]]; then
+  # shellcheck disable=SC1090
+  . "$LOCAL_ENV"
+fi
+
+KNOWN_HOSTS=()
+if [[ -n "${ZM_HOSTS:-}" ]]; then
+  read -r -a KNOWN_HOSTS <<<"$ZM_HOSTS"
+fi
 TMP_PNG=""
 
 cleanup() {

@@ -1,11 +1,25 @@
-KNOWN_HOSTS=(laptop netcup compiler5)
+# Load untracked host aliases from ~/.config/dotfiles/local.env (ZM_HOSTS, ZM_WORK_HOST).
+LOCAL_ENV="${XDG_CONFIG_HOME:-$HOME/.config}/dotfiles/local.env"
+if [[ -r "$LOCAL_ENV" ]]; then
+  # shellcheck disable=SC1090
+  . "$LOCAL_ENV"
+fi
+
+KNOWN_HOSTS=()
+if [[ -n "${ZM_HOSTS:-}" ]]; then
+  read -r -a KNOWN_HOSTS <<<"$ZM_HOSTS"
+fi
+WORK_HOSTS=()
+if [[ -n "${ZM_WORK_HOST:-}" ]]; then
+  read -r -a WORK_HOSTS <<<"$ZM_WORK_HOST"
+fi
 
 usage() {
   cat <<'EOF'
 Usage:
-  zm [-a|--all | -w|--work]           Interactive picker (default: local + laptop + netcup + compiler5 on macOS)
+  zm [-a|--all | -w|--work]           Interactive picker (reads ZM_HOSTS / ZM_WORK_HOST from ~/.config/dotfiles/local.env)
   zm ls|list [-a|--all | -w|--work]   List sessions without fzf
-  zm <name>                           Attach/create local zmx session (or <host>:main for laptop/netcup/compiler5)
+  zm <name>                           Attach/create local zmx session (or <host>:main for hosts in ZM_HOSTS)
   zm <host>:<name>                    Attach/create remote zmx session with auto-reconnect
   zm local:<name>                     Force local zmx session
   zm kill|k <target>                  Kill local or <host>:<name> session
@@ -73,14 +87,14 @@ default_remote_hosts() {
   local scope="$1"
   case "$scope" in
     all)
-      printf '%s\n' laptop netcup compiler5
+      (( ${#KNOWN_HOSTS[@]} )) && printf '%s\n' "${KNOWN_HOSTS[@]}"
       ;;
     work)
-      printf '%s\n' compiler5
+      (( ${#WORK_HOSTS[@]} )) && printf '%s\n' "${WORK_HOSTS[@]}"
       ;;
     default)
-      if [[ "$(uname -s)" == "Darwin" ]]; then
-        printf '%s\n' laptop netcup compiler5
+      if [[ "$(uname -s)" == "Darwin" ]] && (( ${#KNOWN_HOSTS[@]} )); then
+        printf '%s\n' "${KNOWN_HOSTS[@]}"
       fi
       ;;
   esac
@@ -227,7 +241,7 @@ pick_session() {
   local sessions
   sessions=$(collect_sessions "$scope")
 
-  local header="Enter: attach or create (e.g. work, laptop:dev, compiler5:main)"
+  local header="Enter: attach or create (e.g. main, host:dev)"
 
   local out rc=0
   out=$(printf '%s\n' "$sessions" | sed '/^$/d' | fzf \

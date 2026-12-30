@@ -1,5 +1,5 @@
 {
-  description = "Abhik's nix-darwin & home-manager configuration";
+  description = "Personal nix-darwin & home-manager configuration";
 
   inputs = {
     nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
@@ -57,17 +57,12 @@
         };
     in
     {
-      darwinConfigurations."Luminerds-Laptop" = nix-darwin.lib.darwinSystem {
+      darwinConfigurations.mac = nix-darwin.lib.darwinSystem {
         system = "aarch64-darwin";
         modules = [
           ./darwin.nix
           home-manager.darwinModules.home-manager
           {
-            networking = {
-              computerName = "Luminerd’s Laptop";
-              localHostName = "Luminerds-Laptop";
-            };
-
             home-manager = {
               useGlobalPkgs = true;
               useUserPackages = true;

@@ -103,10 +103,9 @@ in
       };
     };
 
-    # Only the deltas from common.nix — the shared settings
-    # (compression, postBuffer, name, ...) merge through untouched.
+    # Only the deltas from common.nix — identity (user.name/email) lives in the
+    # untracked ~/.config/git/local file included by common.nix.
     git.settings = {
-      user.email = lib.mkForce "abhik.jain@luminovo.com";
       init.defaultBranch = lib.mkForce "master";
       url."https://gitlab.com/".insteadOf = "git@gitlab.com:";
       credential."https://gitlab.com".helper = "!${pkgs.glab}/bin/glab auth git-credential";

@@ -75,18 +75,24 @@ else
 fi
 '''
 
-# "br" shows the LG's brightness, "br 60" sets it, "br +10" / "br -10" changes it.
+# "br" shows external monitor brightness, "br 60" sets it, "br +10" / "br -10" changes it.
+# Reads EXTERNAL_DISPLAY_UUID from ~/.config/dotfiles/local.env.
 [[launcher.commands]]
-title = "LG brightness"
+title = "Display brightness"
 aliases = ["br", "brightness"]
 mode = "compact"
 run = '''
-lg="display FA14253D-EEA2-4382-97A8-3E90511516C2"
+[ -r "$HOME/.config/dotfiles/local.env" ] && . "$HOME/.config/dotfiles/local.env"
+if [ -z "${EXTERNAL_DISPLAY_UUID:-}" ]; then
+  echo "Set EXTERNAL_DISPLAY_UUID in ~/.config/dotfiles/local.env" >&2
+  exit 1
+fi
+disp="display ${EXTERNAL_DISPLAY_UUID}"
 case "$1" in
-  "") out=$(m1ddc $lg get luminance) ;;
+  "") out=$(m1ddc $disp get luminance) ;;
   *[!0-9+-]*|?*[+-]*|+|-) echo "Use a number, like 60, +10 or -10"; exit 1 ;;
-  +*|-*) out=$(m1ddc $lg chg luminance "$1") ;;
-  *) out=$(m1ddc $lg set luminance "$1") ;;
+  +*|-*) out=$(m1ddc $disp chg luminance "$1") ;;
+  *) out=$(m1ddc $disp set luminance "$1") ;;
 esac || exit 1
 echo "Brightness ${out##* }"
 '''
@@ -329,14 +335,15 @@ fi
 '''
 
 # Open/resume a remote (or local) zmx session in a new tab of your active `zellij terminal`,
-# or type a new target (e.g. laptop:gpu, compiler5:dev) to create and attach it.
-# Lists live sessions from local + laptop + netcup + compiler5 (aliases from ~/.ssh/config).
+# or type a new target (e.g. host:dev) to create and attach it.
+# Reads ZM_HOSTS from ~/.config/dotfiles/local.env (SSH config aliases).
 [[launcher.commands]]
 title = "Remote session (zm)"
 aliases = ["zm", "remote"]
 choices = true
 mode = "silent"
 run = '''
+[ -r "$HOME/.config/dotfiles/local.env" ] && . "$HOME/.config/dotfiles/local.env"
 if [ $# -eq 0 ]; then
   live=$(zm ls 2>/dev/null) || live=""
   {
@@ -347,13 +354,14 @@ if [ $# -eq 0 ]; then
           '{title: $t, subtitle: $s, value: $v}'
       done
     fi
-    for quick in laptop:main netcup:main compiler5:main; do
+    for h in ${ZM_HOSTS:-}; do
+      quick="${h}:main"
       if ! printf '%s\n' "$live" | grep -Fxq "$quick"; then
         jq -nc --arg t "$quick" --arg s "Connect / create via zm in Zellij tab" --arg v "$quick" \
           '{title: $t, subtitle: $s, value: $v}'
       fi
     done
-  } | jq -cs '{id: "target", placeholder: "Pick or type host:session (e.g. laptop:dev)", allow_custom: true, custom_subtitle: "Create / attach via zm in Zellij tab", items: .}'
+  } | jq -cs '{id: "target", placeholder: "Pick or type host:session (e.g. box:dev)", allow_custom: true, custom_subtitle: "Create / attach via zm in Zellij tab", items: .}'
 else
   target="$2"
   case "$target" in
@@ -377,7 +385,7 @@ LANG=en_US.UTF-8 /usr/bin/nohup "$zj" terminal --inbox >/dev/null 2>&1 </dev/nul
 '''
 
 # Paste macOS clipboard image into the active Zellij pane (auto-uploads over SSH to remote tabs).
-# Optional argument overrides target host: e.g. `img laptop`, `img compiler5`, `img local`.
+# Optional argument overrides target host: e.g. `img <host>`, `img local`.
 [[launcher.commands]]
 title = "Paste clipboard image"
 aliases = ["img", "pi"]
@@ -390,7 +398,8 @@ else
 fi
 '''
 
-# Mirror the Samsung Galaxy Tab (SM_X400) into a shareable macOS window via scrcpy.
+# Mirror Android tablet into a shareable macOS window via scrcpy.
+# Reads TABLET_ADB_MODEL from ~/.config/dotfiles/local.env.
 # "tab" opens/focuses it (prefers USB over wireless ADB), "tab ro" opens read-only, "tab off" closes it.
 [[launcher.commands]]
 title = "Tablet Whiteboard"
@@ -462,10 +471,15 @@ if [ -n "$existing" ]; then
   stop_pid "$existing"
 fi
 
-# Prefer USB over wireless ADB when both transports for SM_X400 are connected.
+# Prefer USB over wireless ADB when both transports for TABLET_ADB_MODEL are connected.
+[ -r "$HOME/.config/dotfiles/local.env" ] && . "$HOME/.config/dotfiles/local.env"
+if [ -z "${TABLET_ADB_MODEL:-}" ]; then
+  echo "Set TABLET_ADB_MODEL in ~/.config/dotfiles/local.env" >&2
+  exit 1
+fi
 usb_serial=""
 wifi_serial=""
-devices=$(adb devices -l 2>/dev/null | awk '$2 == "device" && index($0, "model:SM_X400") { print $1 }')
+devices=$(adb devices -l 2>/dev/null | awk -v m="model:${TABLET_ADB_MODEL}" '$2 == "device" && index($0, m) { print $1 }')
 for s in $devices; do
   case "$s" in
     *:*|*._adb-tls-connect._tcp*) [ -z "$wifi_serial" ] && wifi_serial="$s" ;;
