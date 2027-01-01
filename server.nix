@@ -46,7 +46,7 @@ in
           "PORT=8090"
           "SERVER_USERNAME=abhik"
         ];
-        EnvironmentFile = "%h/.config/koodo-sync/env";
+        EnvironmentFile = "%h/.config/koodo-sync.env";
         Restart = "always";
         RestartSec = 3;
       };
