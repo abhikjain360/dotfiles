@@ -2,9 +2,11 @@
 
 let
   user = lib.escapeShellArg config.system.primaryUser;
+  home = config.users.users.abhik.home;
   msgbus = pkgs.callPackage ./pkgs/msgbus/msgbus.nix { };
   heliumBridgeTunnel = pkgs.callPackage ./pkgs/helium-bridge/helium-bridge-tunnel.nix { };
   localForward = pkgs.callPackage ./pkgs/local-forward/local-forward.nix { };
+  vpn = pkgs.callPackage ./pkgs/vpn/vpn.nix { };
   workAlert = pkgs.callPackage ./pkgs/work-alert/work-alert.nix {
     msgbus = msgbus.cli;
   };
@@ -38,7 +40,7 @@ in
       heliumBridge = pkgs.callPackage ./pkgs/helium-bridge/helium-bridge.nix { };
     in
     {
-      home.packages = [ heliumBridge ];
+      home.packages = [ heliumBridge vpn ];
 
       # Browserpass native messaging host for Helium (all profiles), backed by
       # Clipper (Touch ID on fetch) and KeePassXC work.kdbx.
@@ -71,6 +73,16 @@ in
       # file beside it, outside this repo.
       xdg.configFile."alauncher/config.toml".source =
         config.lib.file.mkOutOfStoreSymlink "${dotfiles}/alauncher/config.toml";
+
+      xdg.configFile."wireproxy/wireproxy.conf".text = ''
+        WGConfig = ${config.home.homeDirectory}/.config/surfshark/wg.conf
+
+        [Socks5]
+        BindAddress = 127.0.0.1:25344
+
+        [http]
+        BindAddress = 127.0.0.1:25345
+      '';
     };
 
   nix.enable = false;
@@ -179,6 +191,18 @@ in
       allowSleepByPowerButton = true;
       # The display timeout differs between battery and AC; see
       # system.activationScripts.power below.
+    };
+  };
+
+  launchd.user.agents.wireproxy = {
+    command = "${pkgs.wireproxy}/bin/wireproxy -c ${home}/.config/wireproxy/wireproxy.conf";
+    serviceConfig = {
+      RunAtLoad = true;
+      KeepAlive = true;
+      ProcessType = "Background";
+      ThrottleInterval = 5;
+      StandardOutPath = "${home}/Library/Logs/wireproxy.log";
+      StandardErrorPath = "${home}/Library/Logs/wireproxy.log";
     };
   };
 
