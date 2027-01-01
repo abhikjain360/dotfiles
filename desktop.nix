@@ -89,6 +89,7 @@ in
       ++ lib.optionals isDarwin [
         # for android dev
         jdk17
+        (pkgs.callPackage ./pkgs/koodo-reader/koodo-reader.nix { })
         xournalppApp
         (pkgs.callPackage ./pkgs/zimg/zimg.nix { })
       ];

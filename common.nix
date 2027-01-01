@@ -325,7 +325,7 @@ in
         dr = lib.mkIf isDarwin "drc && sudo darwin-rebuild switch --flake \"$HOME/.config/home-manager#mac\"";
         update_all =
           if isDarwin then
-            "sudo determinate-nixd upgrade && dr && rustup update && cargo install-update --all"
+            "bash \"$HOME/.config/home-manager/pkgs/koodo-reader/update-koodo-reader.sh\" && sudo determinate-nixd upgrade && dr && rustup update && cargo install-update --all"
           else
             lib.optionalString (
               !isServer
