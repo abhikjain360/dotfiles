@@ -319,6 +319,9 @@ in
         spd = "podman machine start";
         pc = "podman-compose";
 
+        opencode =
+          "OPENCODE_DISABLE_CLAUDE_CODE=1 OPENCODE_DISABLE_CLAUDE_CODE_PROMPT=1 OPENCODE_DISABLE_CLAUDE_CODE_SKILLS=1 opencode";
+
         # update
         drc = lib.mkIf isDarwin "bash -euo pipefail \"$HOME/.config/home-manager/pkgs/cache-check.sh\" \"$HOME/.config/home-manager#darwinConfigurations.mac.system\"";
         dr = lib.mkIf isDarwin "drc && sudo darwin-rebuild switch --flake \"$HOME/.config/home-manager#mac\"";
