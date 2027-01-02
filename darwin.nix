@@ -587,6 +587,10 @@ in
         name = "macos-fuse-t/homebrew-cask";
         trusted = true;
       }
+      {
+        name = "nohajc/anylinuxfs";
+        trusted = true;
+      }
     ];
     brews = [
       "autoconf"
@@ -597,9 +601,11 @@ in
       "libtool"
       "m1ddc"
       "mpv"
+      "nohajc/anylinuxfs/anylinuxfs"
       "opus"
       "pkg-config"
       "scrcpy"
+      "zstd"
     ];
     casks = [
       "adobe-digital-editions"
