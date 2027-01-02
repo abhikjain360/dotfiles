@@ -3,7 +3,7 @@
 //
 // Structured SQLite store for recurring security, maintenance, and PQC sweeps.
 // Keeps host snapshots, CVE tracking (watching/patched/unaffected), open
-// actions, and dated run history in ~/.local/state/security-sweep/audit.db so
+// actions, and dated run history in ~/.config/agents/dbs/audit.db so
 // sweep runs stay compact without an ever-growing markdown log.
 
 import { Database } from "bun:sqlite";
@@ -17,8 +17,8 @@ const VALID_RUN_KIND = new Set(["weekly", "radar", "manual"]);
 function defaultDbPath(): string {
   const override = process.env.SECURITY_SWEEP_DB?.trim();
   if (override) return override;
-  const stateHome = process.env.XDG_STATE_HOME?.trim() || join(homedir(), ".local", "state");
-  return join(stateHome, "security-sweep", "audit.db");
+  const configHome = process.env.XDG_CONFIG_HOME?.trim() || join(homedir(), ".config");
+  return join(configHome, "agents", "dbs", "audit.db");
 }
 
 function nowIso(): string {
