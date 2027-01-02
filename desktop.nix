@@ -51,7 +51,6 @@ in
         nerd-fonts._0xproto
         nerd-fonts.fira-code
         openssl
-        pass
         passage
         pdf2svg
         postgresql

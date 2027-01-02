@@ -1,4 +1,9 @@
-{ config, lib, pkgs, ... }:
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
 
 let
   user = lib.escapeShellArg config.system.primaryUser;
@@ -40,7 +45,10 @@ in
       heliumBridge = pkgs.callPackage ./pkgs/helium-bridge/helium-bridge.nix { };
     in
     {
-      home.packages = [ heliumBridge vpn ];
+      home.packages = [
+        heliumBridge
+        vpn
+      ];
 
       # Browserpass native messaging host for Helium (all profiles), backed by
       # Clipper (Touch ID on fetch) and KeePassXC work.kdbx.
@@ -107,35 +115,22 @@ in
             pb.setStringForType(s, concealed);
           }
         '';
-        # pass/passage's Darwin clip() calls a bare `pbcopy`; shadow it on PATH.
+        # passage's Darwin clip() calls a bare `pbcopy`; shadow it on PATH.
         conceal-pbcopy = prev.writeShellScriptBin "pbcopy" ''
           exec /usr/bin/osascript -l JavaScript ${conceal-copy-js}
         '';
       in
       {
-        # Route pass's clipboard copy through a shim that tags the macOS pasteboard
-        # with the nspasteboard.org "concealed" type, so Clipper (and other
-        # clipboard history/sync tools) skip copied passwords. Upstream pass's
-        # Darwin clip() does a plain `pbcopy`, which carries no such marker, so the
-        # password otherwise looks like ordinary text and gets captured/synced.
-        pass = prev.symlinkJoin {
-          name = "pass-conceal";
-          paths = [ prev.pass ];
-          nativeBuildInputs = [ prev.makeWrapper ];
-          postBuild = "wrapProgram $out/bin/pass --prefix PATH : ${conceal-pbcopy}/bin";
-        };
-
-        # Same conceal shim for passage (age-backed PQ password store), plus a
-        # workaround for a nixpkgs packaging bug where .passage-wrapped sources
+        # Route passage's clipboard copy through a shim that tags the macOS
+        # pasteboard with the nspasteboard.org "concealed" type, so Clipper (and
+        # other clipboard history/sync tools) skip copied passwords. Also works
+        # around a nixpkgs packaging bug where .passage-wrapped sources
         # lib/passage/platform.sh while nixpkgs installs lib/password-store/platform.sh.
         passage = prev.symlinkJoin {
           name = "passage-conceal";
           paths = [ prev.passage ];
           nativeBuildInputs = [ prev.makeWrapper ];
           postBuild = ''
-            # Remove colliding lib/password-store (nixpkgs installed passage's
-            # platform.sh there, which conflicts with pass in buildEnv); the
-            # wrapped script below sources it directly from prev.passage.
             rm -rf "$out/lib/password-store"
             rm -f "$out/bin/passage" "$out/bin/.passage-wrapped"
             cp "${prev.passage}/bin/.passage-wrapped" "$out/bin/.passage-wrapped"
@@ -603,7 +598,6 @@ in
       "m1ddc"
       "mpv"
       "opus"
-      "pinentry-mac"
       "pkg-config"
       "scrcpy"
     ];

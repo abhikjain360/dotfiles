@@ -130,7 +130,6 @@ in
         fd
         git-lfs
         go
-        gnupg
         htop
         jq
         lazyjj
